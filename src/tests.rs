@@ -1,6 +1,6 @@
 use crate::{
     pades::{self, Placement},
-    signer::Signer,
+    signer::{Signer, common_name},
     token,
 };
 use gtk4::glib::DateTime;
@@ -219,6 +219,8 @@ fn signs_with_token() {
                 "--module", &module, "--login", "--pin", "1234", "--id", "01",
             ])
             .args(["--write-object", file, "--type", kind])
+            // Keys for legal signatures want the PIN again for each one.
+            .args((kind == "privkey").then_some("--always-auth"))
             .status()
             .unwrap()
             .success();
@@ -258,4 +260,36 @@ fn finds_drivers_makers_first() {
     }
     assert_eq!(token::find_drivers(&[&dir, &dir]), [maker, opensc]);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn names_people_not_card_numbers() {
+    let name = |entries: &[(Nid, &str)]| {
+        let mut b = X509Name::builder().unwrap();
+        for (nid, text) in entries {
+            b.append_entry_by_nid(*nid, text).unwrap();
+        }
+        common_name(&b.build())
+    };
+    let cn = (Nid::COMMONNAME, "TAXCODE/7430.2/hash=");
+    let person = [cn, (Nid::SURNAME, "ROSSI"), (Nid::GIVENNAME, "ANNA")];
+    assert_eq!(name(&person), "ANNA ROSSI");
+    assert_eq!(name(&[cn]), cn.1);
+    assert_eq!(name(&[(Nid::ORGANIZATIONNAME, "Org")]), "Org");
+}
+
+/// Bit4id's driver lists nothing until it has read every certificate once.
+#[test]
+fn reads_certificates_of_a_hesitant_driver() {
+    let mut tries = 0;
+    let found = token::read_all(|| {
+        tries += 1;
+        match tries {
+            1 => Err("buffer too small".into()),
+            2 => Ok(vec![]),
+            _ => Ok(vec![1, 2]),
+        }
+    });
+    assert_eq!(found.unwrap(), [1, 2]);
+    assert!(token::read_all(|| Err::<Vec<()>, _>("no card".into())).is_err());
 }

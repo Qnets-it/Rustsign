@@ -51,6 +51,8 @@ unsafe extern "C" {
     fn OSSL_STORE_INFO_get1_PKEY(info: *const c_void) -> *mut ffi::EVP_PKEY;
     fn OSSL_STORE_INFO_get1_CERT(info: *const c_void) -> *mut ffi::X509;
     fn OSSL_STORE_INFO_free(info: *mut c_void);
+    fn UI_null() -> *const c_void;
+    fn UI_set_default_method(method: *const c_void);
 }
 
 /// PKCS#11 drivers by file name. OpenSC is last: a maker's own driver knows its card better.
@@ -136,8 +138,13 @@ pub fn identities(drivers: &[PathBuf]) -> Vec<Identity> {
             }
         }
     }
-    found.sort_by_key(|i| usage(&i.cert) & KU_NON_REPUDIATION == 0);
+    found.sort_by_key(|i| !is_for_signatures(&i.cert));
     found
+}
+
+/// Whether the certificate is meant for signatures that bind its owner, not just for logging in.
+pub fn is_for_signatures(cert: &X509) -> bool {
+    usage(cert) & KU_NON_REPUDIATION != 0
 }
 
 fn usage(cert: &X509) -> u32 {
@@ -148,15 +155,31 @@ fn usage(cert: &X509) -> u32 {
 }
 
 fn certificates(driver: &Path) -> Result<Vec<X509>> {
-    let ders = with_driver(driver, || {
-        load(c"pkcs11:type=cert", STORE_INFO_CERT, |info| unsafe {
-            let cert = OSSL_STORE_INFO_get1_CERT(info);
-            (!cert.is_null()).then(|| X509::from_ptr(cert).to_der())
+    let ders = with_driver(driver, None, || {
+        read_all(|| {
+            load(c"pkcs11:type=cert", STORE_INFO_CERT, |info| unsafe {
+                let cert = OSSL_STORE_INFO_get1_CERT(info);
+                (!cert.is_null()).then(|| X509::from_ptr(cert).to_der())
+            })
         })
     })?;
     ders.into_iter()
         .map(|der| Ok(X509::from_der(&der?)?))
         .collect()
+}
+
+/// Reads again while nothing is found. Bit4id's driver gives wrong sizes for a certificate it has
+/// not read yet, which spoils the whole listing, so it takes one try more than there are certificates.
+// shortcut: reads up to 9 certificates per card, raise the limit for a card with more.
+pub fn read_all<T>(mut read: impl FnMut() -> Result<Vec<T>>) -> Result<Vec<T>> {
+    for _ in 1..10 {
+        if let Ok(found) = read()
+            && !found.is_empty()
+        {
+            return Ok(found);
+        }
+    }
+    read()
 }
 
 /// Logs in with `pin` and runs `sign` with the private key, which never leaves the token.
@@ -167,13 +190,15 @@ pub fn unlock<T>(
     pin: &str,
     sign: impl FnOnce(&Signer) -> Result<T>,
 ) -> Result<T> {
-    let pin: String = pin.bytes().map(|b| format!("%{b:02X}")).collect();
-    let uri = CString::new(format!("pkcs11:type=private?pin-value={pin}"))?;
-    with_driver(&identity.driver, || {
-        let keys: Vec<PKey<Private>> = load(&uri, STORE_INFO_PKEY, |info| unsafe {
-            let key = OSSL_STORE_INFO_get1_PKEY(info);
-            (!key.is_null()).then(|| PKey::from_ptr(key))
-        })
+    with_driver(&identity.driver, Some(pin), || {
+        let keys: Vec<PKey<Private>> = load(
+            c"pkcs11:type=private",
+            STORE_INFO_PKEY,
+            |info| unsafe {
+                let key = OSSL_STORE_INFO_get1_PKEY(info);
+                (!key.is_null()).then(|| PKey::from_ptr(key))
+            },
+        )
         .map_err(|e| {
             format!(
                 "Could not unlock the card. Check that it is inserted and the PIN is right.\n\n{e}"
@@ -214,29 +239,42 @@ impl Drop for Context {
 }
 
 /// Runs `action` with the driver loaded. No OpenSSL object made inside may outlive it.
-fn with_driver<T>(driver: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
+/// The PIN is a setting because keys for legal signatures want it again for each signature,
+/// and pkcs11-provider forgets one given with the key's address by then.
+fn with_driver<T>(
+    driver: &Path,
+    pin: Option<&str>,
+    action: impl FnOnce() -> Result<T>,
+) -> Result<T> {
     // Closing a driver ends it for the whole process, so only one use at a time.
     static BUSY: Mutex<()> = Mutex::new(());
     let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
 
     let path = CString::new(driver.as_os_str().as_bytes())?;
-    let mut params = [
-        OsslParam {
-            key: c"pkcs11-module-path".as_ptr(),
-            data_type: OSSL_PARAM_UTF8_STRING,
-            data: path.as_ptr() as *mut c_void,
-            data_size: path.as_bytes().len(),
-            return_size: usize::MAX,
-        },
-        OsslParam {
-            key: ptr::null(),
-            data_type: 0,
-            data: ptr::null_mut(),
-            data_size: 0,
-            return_size: 0,
-        },
+    let pin = pin.map(CString::new).transpose()?;
+    let text = |key: &'static CStr, value: &CStr| OsslParam {
+        key: key.as_ptr(),
+        data_type: OSSL_PARAM_UTF8_STRING,
+        data: value.as_ptr() as *mut c_void,
+        data_size: value.to_bytes().len(),
+        return_size: usize::MAX,
+    };
+    let mut params = vec![
+        text(c"pkcs11-module-path", &path),
+        // Otherwise it tries to log in when it finds no certificate.
+        text(c"pkcs11-module-login-behavior", c"never"),
     ];
+    params.extend(pin.as_ref().map(|p| text(c"pkcs11-module-token-pin", p)));
+    params.push(OsslParam {
+        key: ptr::null(),
+        data_type: 0,
+        data: ptr::null_mut(),
+        data_size: 0,
+        return_size: 0,
+    });
     let _context = unsafe {
+        // Fail instead of waiting for a PIN in a terminal nobody may be looking at.
+        UI_set_default_method(UI_null());
         let own = ffi::OSSL_LIB_CTX_new();
         if own.is_null() {
             return Err(ErrorStack::get().into());

@@ -87,10 +87,16 @@ pub fn check_certificate(cert: &X509Ref) -> Result<()> {
 }
 
 /// The name of a certificate's owner (`subject_name`) or of who vouches for it (`issuer_name`).
+/// Italian CNS cards hold a tax code and card number as common name, so a person's own name wins.
 pub fn common_name(name: &X509NameRef) -> String {
-    name.entries_by_nid(Nid::COMMONNAME)
-        .next()
-        .or_else(|| name.entries().next())
-        .and_then(|e| e.data().to_string().ok())
-        .map_or_else(|| "Unknown".into(), |s| s.to_string())
+    let text = |nid| {
+        let entry = name.entries_by_nid(nid).next()?;
+        Some(entry.data().to_string().ok()?.to_string())
+    };
+    if let (Some(given), Some(family)) = (text(Nid::GIVENNAME), text(Nid::SURNAME)) {
+        return format!("{given} {family}");
+    }
+    text(Nid::COMMONNAME)
+        .or_else(|| Some(name.entries().next()?.data().to_string().ok()?.to_string()))
+        .unwrap_or_else(|| "Unknown".into())
 }

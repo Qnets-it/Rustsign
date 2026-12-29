@@ -1,0 +1,91 @@
+Lets older IDEMIA CNS cards log in and sign: PIN tries unknown instead of 0, 2048-bit keys,
+the right key for the login certificate, and signing through the decipher command.
+Drop it once OpenSC does this itself.
+
+--- a/src/libopensc/card-itacns.c
++++ b/src/libopensc/card-itacns.c
+@@ -226,6 +226,8 @@
+ 		_sc_card_add_rsa_alg(card, 2048, flags, 0);
+ 	} else {
+ 		_sc_card_add_rsa_alg(card, 1024, flags, 0);
++		if (IS_OLD_IDEMIA(card))
++			_sc_card_add_rsa_alg(card, 2048, flags, 0);
+ 	}
+ 	return SC_SUCCESS;
+ }
+@@ -335,7 +337,7 @@
+ 		apdu.p2 = 0xB8;
+ 		break;
+ 	case SC_SEC_OPERATION_SIGN:
+-		apdu.p2 = 0xB6;
++		apdu.p2 = IS_OLD_IDEMIA(card) ? 0xB8 : 0xB6;
+ 		break;
+ 	default:
+ 		return SC_ERROR_INVALID_ARGUMENTS;
+@@ -581,6 +583,16 @@
+ 	return default_ops->get_challenge(card, rnd, len);
+ }
+ 
++static int
++itacns_compute_signature(sc_card_t *card, const u8 *data, size_t datalen,
++		u8 *out, size_t outlen)
++{
++	if (IS_OLD_IDEMIA(card))
++		return default_ops->decipher(card, data, datalen, out, outlen);
++
++	return default_ops->compute_signature(card, data, datalen, out, outlen);
++}
++
+ static struct sc_card_driver * sc_get_driver(void)
+ {
+ 	if (!default_ops)
+@@ -591,6 +603,7 @@
+ 	itacns_ops.finish = itacns_finish;
+ 	itacns_ops.card_reader_lock_obtained = itacns_card_reader_lock_obtained;
+ 	itacns_ops.set_security_env = itacns_set_security_env;
++	itacns_ops.compute_signature = itacns_compute_signature;
+ 	itacns_ops.restore_security_env = itacns_restore_security_env;
+ 	itacns_ops.pin_cmd = itacns_pin_cmd;
+ 	itacns_ops.read_binary = itacns_read_binary;
+--- a/src/libopensc/itacns.h
++++ b/src/libopensc/itacns.h
+@@ -12,4 +12,10 @@
+ #define ITACNS_MASKMAN_SIEMENS		0x08
+ #define ITACNS_MASKMAN_STINCARD		0x09
+ 
++/* Older IDEMIA cards sign with the raw RSA of the decipher command. */
++#define IS_OLD_IDEMIA(card) \
++	((card)->type == SC_CARD_TYPE_ITACNS_CNS && \
++			(card)->version.hw_minor == 0 && \
++			((itacns_drv_data_t *)(card)->drv_data)->mask_manufacturer_code == ITACNS_MASKMAN_IDEMIA)
++
+ #endif /* _OPENSC_ITACNS_H */
+--- a/src/libopensc/pkcs15-itacns.c
++++ b/src/libopensc/pkcs15-itacns.c
+@@ -404,8 +404,8 @@
+ 	pin_info.attrs.pin.max_length = 8;
+ 	pin_info.attrs.pin.pad_char = 0xff;
+ 	pin_info.logged_in = SC_PIN_STATE_UNKNOWN;
+-	if (p15card->card->type == SC_CARD_TYPE_ITACNS_CNS_JSIGN4)
+-		pin_info.tries_left = -1;
++	/* Unknown until the card tells. 0 would mean that the PIN is locked. */
++	pin_info.tries_left = -1;
+ 	if(path)
+         pin_info.path = *path;
+ 
+@@ -908,8 +908,13 @@
+ 	certificate_count += found_certs;
+ 
+ 	/* Idemia card */
+-	r = itacns_check_and_add_keyset(p15card, "CNS1", 0x02,
+-		0, "3F00140090012002", "3F0011001102", "3F0014009002",
++	/* On older ones key 0x02 belongs to the qualified certificate in 2004,
++	 * which needs Secure Messaging. The one in 2002 goes with key 0x0C. */
++	r = itacns_check_and_add_keyset(p15card, "CNS1",
++		IS_OLD_IDEMIA(p15card->card) ? 0x0C : 0x02,
++		0, "3F00140090012002",
++		IS_OLD_IDEMIA(p15card->card) ? "3F00140090011104" : "3F0011001102",
++		"3F0014009002",
+ 		0x10, &found_certs);
+ 	LOG_TEST_RET(p15card->card->ctx, r,
+ 		"Could not add CNS1");

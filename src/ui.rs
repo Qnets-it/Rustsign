@@ -71,6 +71,7 @@ struct Ui {
 pub fn open(app: &adw::Application, file: Option<gio::File>) {
     let sign_label = gtk::Label::builder()
         .ellipsize(gtk::pango::EllipsizeMode::End)
+        .max_width_chars(28)
         .build();
     let pin = adw::PasswordEntryRow::builder().title("Card PIN").build();
     let ui = Rc::new(Ui {
@@ -165,10 +166,15 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     ] {
         set_margin(&ui.side, 18);
     }
+    // Long names wrap instead of widening the panel.
+    let side = adw::Clamp::builder()
+        .maximum_size(360)
+        .child(&ui.side)
+        .build();
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
-        .child(&ui.side)
+        .child(&side)
         .build();
     for set_margin in [
         gtk::Button::set_margin_top,
@@ -362,8 +368,13 @@ fn describe(cert: &X509) -> Result<String> {
     let left = Asn1Time::from_unix(0)?.diff(cert.not_after())?;
     let until =
         glib::DateTime::from_unix_local(i64::from(left.days) * 86400 + i64::from(left.secs))?;
+    let warning = if token::is_for_signatures(cert) {
+        ""
+    } else {
+        "\nNot made for legal signatures, only for things like logging in"
+    };
     Ok(format!(
-        "Issued by {}\nValid until {}",
+        "Issued by {}\nValid until {}{warning}",
         common_name(cert.issuer_name()),
         until.format("%-d %B %Y")?
     ))
