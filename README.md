@@ -85,3 +85,7 @@ This also checks the signatures with poppler, qpdf and openssl, and signs with a
 | a tag like `v1.2.3` | an AppImage as a release |
 
 Both are built by [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml).
+
+## License
+
+[MIT](LICENSE)
