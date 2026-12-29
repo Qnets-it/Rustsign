@@ -1,0 +1,95 @@
+//! Produces the CMS signature that both CAdES (.p7m) and PAdES (PDF) are built on.
+use openssl::{
+    asn1::Asn1Time,
+    cms::{CMSOptions, CmsContentInfo},
+    nid::Nid,
+    pkcs12::Pkcs12,
+    pkey::{PKey, Private},
+    stack::Stack,
+    x509::{X509, X509Ref},
+};
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+// Flags from openssl/cms.h that the openssl crate does not name.
+const CMS_CADES: u32 = 0x10_0000;
+const CMS_NO_SIGNING_TIME: u32 = 0x40_0000; // OpenSSL 3.5+
+
+pub struct Signer {
+    pub cert: X509,
+    pub key: PKey<Private>,
+    pub chain: Vec<X509>,
+}
+
+impl Signer {
+    pub fn from_pkcs12(der: &[u8], password: &str) -> Result<Self> {
+        let p12 = Pkcs12::from_der(der)
+            .map_err(|_| "This is not a .p12/.pfx certificate file")?
+            .parse2(password)
+            .map_err(|_| "Wrong password, or an unsupported kind of certificate file")?;
+        Ok(Self {
+            cert: p12.cert.ok_or("The file contains no certificate")?,
+            key: p12.pkey.ok_or("The file contains no private key")?,
+            chain: p12.ca.into_iter().flatten().collect(),
+        })
+    }
+
+    /// CAdES B-B with the document embedded: the content of a .p7m file.
+    pub fn sign_enveloped(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.sign(data, CMSOptions::empty())
+    }
+
+    /// Detached signature for PAdES, which forbids the signing-time attribute (the PDF has /M).
+    pub fn sign_detached(&self, data: &[u8]) -> Result<Vec<u8>> {
+        self.sign(
+            data,
+            CMSOptions::DETACHED | CMSOptions::from_bits_retain(CMS_NO_SIGNING_TIME),
+        )
+    }
+
+    fn sign(&self, data: &[u8], flags: CMSOptions) -> Result<Vec<u8>> {
+        check_certificate(&self.cert)?;
+        let mut chain = Stack::new()?;
+        for cert in &self.chain {
+            chain.push(cert.clone())?;
+        }
+        // The digest is OpenSSL's default for the key, SHA-256 for RSA and EC.
+        let flags = flags
+            | CMSOptions::BINARY
+            | CMSOptions::NOSMIMECAP
+            | CMSOptions::from_bits_retain(CMS_CADES);
+        let cms = CmsContentInfo::sign(
+            Some(&self.cert),
+            Some(&self.key),
+            Some(&chain),
+            Some(data),
+            flags,
+        )?;
+        Ok(cms.to_der()?)
+    }
+}
+
+fn check_certificate(cert: &X509Ref) -> Result<()> {
+    let now = Asn1Time::days_from_now(0)?;
+    if cert.not_after() < now {
+        return Err(format!("The certificate expired on {}", cert.not_after()).into());
+    }
+    if cert.not_before() > now {
+        return Err(format!("The certificate is not valid until {}", cert.not_before()).into());
+    }
+    let key = cert.public_key()?;
+    if key.rsa().is_ok() && key.bits() < 2048 {
+        return Err("The certificate's RSA key is shorter than 2048 bits".into());
+    }
+    Ok(())
+}
+
+pub fn common_name(cert: &X509Ref) -> String {
+    let subject = cert.subject_name();
+    subject
+        .entries_by_nid(Nid::COMMONNAME)
+        .next()
+        .or_else(|| subject.entries().next())
+        .and_then(|e| e.data().to_string().ok())
+        .map_or_else(|| "Unknown signer".into(), |s| s.to_string())
+}

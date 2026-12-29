@@ -1,0 +1,12 @@
+[package]
+name = "opentruesign"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+foreign-types-shared = "0.1"
+gtk4 = { version = "0.11.5", features = ["v4_10"] }
+lopdf = "0.48.0"
+openssl = "0.10.83"
+openssl-sys = "0.9.119"
+poppler-rs = { version = "0.26.0", features = ["v0_82"] }
