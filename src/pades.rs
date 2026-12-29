@@ -64,7 +64,10 @@ pub fn sign(pdf: &[u8], signer: &Signer, at: Placement, when: &DateTime) -> Resu
         "ByteRange" => vec![0.into(), RANGE_PLACEHOLDER.into(), RANGE_PLACEHOLDER.into(), RANGE_PLACEHOLDER.into()],
         "Contents" => Object::String(vec![0; SIGNATURE_BYTES], StringFormat::Hexadecimal),
     });
-    let appearance = appearance(&stamp_lines(&common_name(&signer.cert), when)?, rotation)?;
+    let appearance = appearance(
+        &stamp_lines(&common_name(signer.cert.subject_name()), when)?,
+        rotation,
+    )?;
     let appearance = doc.add_object(appearance);
     let field = doc.add_object(dictionary! {
         "Type" => "Annot",

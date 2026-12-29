@@ -224,17 +224,38 @@ fn signs_with_token() {
             .success();
         assert!(ok);
     }
-    let (certs, _) = token::certificates(Path::new(&module)).unwrap();
-    assert_eq!(certs.len(), 1);
-    assert!(token::unlock(certs[0].clone(), vec![], "9999").is_err());
-    let token = token::unlock(certs[0].clone(), vec![], "1234").unwrap();
-    assert!(
-        token.key.private_key_to_der().is_err(),
-        "the key must stay on the token"
-    );
-    assert_eq!(
-        verify(&token.sign_enveloped(b"hi").unwrap(), None).unwrap(),
-        b"hi"
-    );
-    assert_eq!(verify_pdf(&sign_pdf(&pdf(0), &token, 100.0)), [true]);
+    // Repeated, as every use loads the driver again.
+    let drivers = [module.into()];
+    let found = token::identities(&drivers);
+    assert_eq!(found.len(), 1);
+    assert_eq!(token::identities(&drivers).len(), 1);
+    let card = &found[0];
+    assert!(token::unlock(card, "9999", |_| Ok(())).is_err());
+    let (p7m, pdf) = token::unlock(card, "1234", |token| {
+        assert!(
+            token.key.private_key_to_der().is_err(),
+            "the key must stay on the token"
+        );
+        Ok((
+            token.sign_enveloped(b"hi")?,
+            sign_pdf(&pdf(0), token, 100.0),
+        ))
+    })
+    .unwrap();
+    assert_eq!(verify(&p7m, None).unwrap(), b"hi");
+    assert_eq!(verify_pdf(&pdf), [true]);
+}
+
+#[test]
+fn finds_drivers_makers_first() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-{}", std::process::id()));
+    fs::create_dir_all(dir.join("pkcs11")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let opensc = dir.join("pkcs11/opensc-pkcs11.so");
+    let maker = dir.join("libbit4xpki.so");
+    for file in [&opensc, &maker, &dir.join("unrelated.so")] {
+        fs::write(file, "").unwrap();
+    }
+    assert_eq!(token::find_drivers(&[&dir, &dir]), [maker, opensc]);
+    fs::remove_dir_all(dir).unwrap();
 }

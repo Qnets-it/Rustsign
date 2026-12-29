@@ -8,7 +8,7 @@ mod ui;
 use gtk4::{gio, glib, prelude::*};
 
 fn main() -> glib::ExitCode {
-    let app = gtk4::Application::builder()
+    let app = libadwaita::Application::builder()
         .application_id("network.qnets.OpenTrueSign")
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();

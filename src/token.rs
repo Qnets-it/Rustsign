@@ -1,4 +1,5 @@
 //! Smart cards and USB tokens, through OpenSSL's store API and pkcs11-provider.
+//! The driver is found by trying every known one and seeing which can read the card.
 use crate::signer::{Result, Signer};
 use foreign_types_shared::ForeignType;
 use openssl::{
@@ -9,9 +10,10 @@ use openssl::{
 use openssl_sys as ffi;
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
-    sync::Mutex,
+    sync::{Mutex, PoisonError},
 };
 
 #[repr(C)]
@@ -29,8 +31,9 @@ const KU_NON_REPUDIATION: u32 = 0x40;
 const KU_KEY_CERT_SIGN: u32 = 0x04;
 
 unsafe extern "C" {
+    fn OSSL_LIB_CTX_set0_default(ctx: *mut ffi::OSSL_LIB_CTX) -> *mut ffi::OSSL_LIB_CTX;
     fn OSSL_PROVIDER_load_ex(
-        ctx: *mut c_void,
+        ctx: *mut ffi::OSSL_LIB_CTX,
         name: *const c_char,
         params: *mut OsslParam,
     ) -> *mut c_void;
@@ -50,65 +53,173 @@ unsafe extern "C" {
     fn OSSL_STORE_INFO_free(info: *mut c_void);
 }
 
-/// Certificates on the token that can sign, non-repudiation ones first, plus its CA certificates.
+/// PKCS#11 drivers by file name. OpenSC is last: a maker's own driver knows its card better.
+const DRIVERS: [&str; 11] = [
+    "libbit4xpki.so", // Bit4id: most Italian signature cards
+    "libbit4ipki.so",
+    "libbit4opki.so",
+    "libcie-pkcs11.so",    // Italian identity card
+    "libeTPkcs11.so",      // SafeNet eToken
+    "libeToken.so",        // SafeNet eToken
+    "libIDPrimePKCS11.so", // Thales IDPrime
+    "libASEP11.so",        // Athena
+    "libaetpkss.so",       // SafeSign
+    "libykcs11.so",        // YubiKey
+    "opensc-pkcs11.so",
+];
+const DRIVER_DIRS: [&str; 7] = [
+    "/usr/local/lib",
+    "/usr/lib",
+    "/usr/lib64",
+    "/usr/lib/x86_64-linux-gnu",
+    "/usr/lib/aarch64-linux-gnu",
+    "/usr/lib/bit4id",
+    "/run/current-system/sw/lib",
+];
+
+/// A certificate on a card, and the driver that can use its key.
+#[derive(Clone)]
+pub struct Identity {
+    pub cert: X509,
+    chain: Vec<X509>,
+    driver: PathBuf,
+}
+
+/// Installed drivers, after those listed in `OPENTRUESIGN_DRIVERS` (separated like `PATH`).
+pub fn drivers() -> Vec<PathBuf> {
+    let listed = std::env::var_os("OPENTRUESIGN_DRIVERS").unwrap_or_default();
+    let mut found: Vec<PathBuf> = std::env::split_paths(&listed)
+        .filter(|p| p.is_file())
+        .collect();
+    let dirs: Vec<&Path> = DRIVER_DIRS.iter().map(Path::new).collect();
+    found.extend(find_drivers(&dirs));
+    found
+}
+
+pub fn find_drivers(dirs: &[&Path]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for name in DRIVERS {
+        for dir in dirs {
+            for path in [dir.join(name), dir.join("pkcs11").join(name)] {
+                // Resolves links, as /usr/lib64 is often /usr/lib.
+                if let Ok(path) = path.canonicalize()
+                    && !found.contains(&path)
+                {
+                    found.push(path);
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Certificates that can sign on every card the drivers can read, non-repudiation ones first.
 /// Italian cards also carry a CNS login certificate, which must not be the default choice.
-pub fn certificates(module: &Path) -> Result<(Vec<X509>, Vec<X509>)> {
-    load_provider(module)?;
-    let certs = load(c"pkcs11:type=cert", STORE_INFO_CERT, |info| unsafe {
-        let cert = OSSL_STORE_INFO_get1_CERT(info);
-        (!cert.is_null()).then(|| X509::from_ptr(cert))
-    })?;
-    let usage = |c: &X509| match unsafe { ffi::X509_get_key_usage(c.as_ptr()) } {
+pub fn identities(drivers: &[PathBuf]) -> Vec<Identity> {
+    let mut found: Vec<Identity> = Vec::new();
+    for driver in drivers {
+        // A driver that fails is one for some other card.
+        let Ok(certs) = certificates(driver) else {
+            continue;
+        };
+        let (ca, signing): (Vec<_>, Vec<_>) = certs
+            .into_iter()
+            .partition(|c| usage(c) & KU_KEY_CERT_SIGN != 0);
+        for cert in signing {
+            // Two drivers can read the same card.
+            if !found.iter().any(|i| i.cert == cert) {
+                found.push(Identity {
+                    cert,
+                    chain: ca.clone(),
+                    driver: driver.clone(),
+                });
+            }
+        }
+    }
+    found.sort_by_key(|i| usage(&i.cert) & KU_NON_REPUDIATION == 0);
+    found
+}
+
+fn usage(cert: &X509) -> u32 {
+    match unsafe { ffi::X509_get_key_usage(cert.as_ptr()) } {
         u32::MAX => 0, // no key usage extension
         bits => bits,
-    };
-    let (ca, mut signing): (Vec<_>, Vec<_>) = certs
-        .into_iter()
-        .partition(|c| usage(c) & KU_KEY_CERT_SIGN != 0);
-    signing.sort_by_key(|c| usage(c) & KU_NON_REPUDIATION == 0);
-    if signing.is_empty() {
-        return Err("No signing certificate found. Is the card inserted?".into());
     }
-    Ok((signing, ca))
 }
 
-/// Logs in with `pin` and pairs `cert` with its private key, which never leaves the token.
+fn certificates(driver: &Path) -> Result<Vec<X509>> {
+    let ders = with_driver(driver, || {
+        load(c"pkcs11:type=cert", STORE_INFO_CERT, |info| unsafe {
+            let cert = OSSL_STORE_INFO_get1_CERT(info);
+            (!cert.is_null()).then(|| X509::from_ptr(cert).to_der())
+        })
+    })?;
+    ders.into_iter()
+        .map(|der| Ok(X509::from_der(&der?)?))
+        .collect()
+}
+
+/// Logs in with `pin` and runs `sign` with the private key, which never leaves the token.
 // shortcut: the PIN is offered to every token the driver lists, select by token label once
 // someone uses two tokens at the same time.
-pub fn unlock(cert: X509, chain: Vec<X509>, pin: &str) -> Result<Signer> {
+pub fn unlock<T>(
+    identity: &Identity,
+    pin: &str,
+    sign: impl FnOnce(&Signer) -> Result<T>,
+) -> Result<T> {
     let pin: String = pin.bytes().map(|b| format!("%{b:02X}")).collect();
     let uri = CString::new(format!("pkcs11:type=private?pin-value={pin}"))?;
-    let keys: Vec<PKey<Private>> = load(&uri, STORE_INFO_PKEY, |info| unsafe {
-        let key = OSSL_STORE_INFO_get1_PKEY(info);
-        (!key.is_null()).then(|| PKey::from_ptr(key))
-    })
-    .map_err(|e| format!("Could not unlock the card, check the PIN ({e})"))?;
-    if keys.is_empty() {
-        return Err("Could not unlock the card, check the PIN".into());
-    }
-    let public = cert.public_key()?;
-    let key = keys.into_iter().find(|k| public.public_eq(k));
-    ErrorStack::get(); // a mismatch leaves errors queued
-    Ok(Signer {
-        cert,
-        key: key.ok_or("The card has no private key for this certificate")?,
-        chain,
+    with_driver(&identity.driver, || {
+        let keys: Vec<PKey<Private>> = load(&uri, STORE_INFO_PKEY, |info| unsafe {
+            let key = OSSL_STORE_INFO_get1_PKEY(info);
+            (!key.is_null()).then(|| PKey::from_ptr(key))
+        })
+        .map_err(|e| {
+            format!(
+                "Could not unlock the card. Check that it is inserted and the PIN is right.\n\n{e}"
+            )
+        })?;
+        if keys.is_empty() {
+            return Err(
+                "Could not unlock the card. Check that it is inserted and the PIN is right.".into(),
+            );
+        }
+        // Parsed again so that they belong to this driver's context.
+        let own = |c: &X509| -> Result<X509> { Ok(X509::from_der(&c.to_der()?)?) };
+        let cert = own(&identity.cert)?;
+        let public = cert.public_key()?;
+        let key = keys.into_iter().find(|k| public.public_eq(k));
+        ErrorStack::get(); // a mismatch leaves errors queued
+        sign(&Signer {
+            cert,
+            key: key.ok_or("The card has no private key for this certificate")?,
+            chain: identity.chain.iter().map(own).collect::<Result<_>>()?,
+        })
     })
 }
 
-fn load_provider(module: &Path) -> Result<()> {
-    static LOADED: Mutex<Option<PathBuf>> = Mutex::new(None);
-    let mut loaded = LOADED.lock().unwrap();
-    match &*loaded {
-        Some(path) if path == module => return Ok(()),
-        Some(_) => return Err("Restart the app to use a different card driver".into()),
-        None => {}
+/// OpenSSL settings of its own for one driver, as a provider's driver cannot be changed later.
+struct Context {
+    own: *mut ffi::OSSL_LIB_CTX,
+    previous: *mut ffi::OSSL_LIB_CTX,
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        unsafe {
+            OSSL_LIB_CTX_set0_default(self.previous);
+            ffi::OSSL_LIB_CTX_free(self.own);
+        }
     }
-    let path = CString::new(
-        module
-            .to_str()
-            .ok_or("The driver path is not valid UTF-8")?,
-    )?;
+}
+
+/// Runs `action` with the driver loaded. No OpenSSL object made inside may outlive it.
+fn with_driver<T>(driver: &Path, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    // Closing a driver ends it for the whole process, so only one use at a time.
+    static BUSY: Mutex<()> = Mutex::new(());
+    let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
+
+    let path = CString::new(driver.as_os_str().as_bytes())?;
     let mut params = [
         OsslParam {
             key: c"pkcs11-module-path".as_ptr(),
@@ -125,18 +236,24 @@ fn load_provider(module: &Path) -> Result<()> {
             return_size: 0,
         },
     ];
-    // Loading any provider by hand turns off the automatic default one, so load it as well.
-    // Both stay loaded until the process ends.
-    unsafe {
-        if ffi::OSSL_PROVIDER_load(ptr::null_mut(), c"default".as_ptr()).is_null()
-            || OSSL_PROVIDER_load_ex(ptr::null_mut(), c"pkcs11".as_ptr(), params.as_mut_ptr())
-                .is_null()
-        {
-            return Err(format!("Could not load pkcs11-provider ({})", ErrorStack::get()).into());
+    let _context = unsafe {
+        let own = ffi::OSSL_LIB_CTX_new();
+        if own.is_null() {
+            return Err(ErrorStack::get().into());
         }
-    }
-    *loaded = Some(module.to_owned());
-    Ok(())
+        // Applies to this thread only.
+        let context = Context {
+            own,
+            previous: OSSL_LIB_CTX_set0_default(own),
+        };
+        if ffi::OSSL_PROVIDER_load(own, c"default".as_ptr()).is_null()
+            || OSSL_PROVIDER_load_ex(own, c"pkcs11".as_ptr(), params.as_mut_ptr()).is_null()
+        {
+            return Err(format!("Could not load the card driver ({})", ErrorStack::get()).into());
+        }
+        context
+    };
+    action()
 }
 
 fn load<T>(uri: &CStr, kind: c_int, take: impl Fn(*const c_void) -> Option<T>) -> Result<Vec<T>> {

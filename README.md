@@ -11,7 +11,9 @@ Signs documents with a smart card, USB token or `.p12` file.
 nix develop -c cargo run --release
 ```
 
-For a card, choose the PKCS#11 driver (`.so`) from its vendor.
+Insert your card and your name appears: the app finds the card's driver by itself.
+It knows OpenSC and the common makers' drivers in the usual system folders (see `src/token.rs`).
+For a driver somewhere else, set `OPENTRUESIGN_DRIVERS=/path/to/driver.so`.
 
 ## Test
 

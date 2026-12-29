@@ -1,15 +1,39 @@
 use crate::{
     pades::{self, Placement, STAMP_HEIGHT, STAMP_WIDTH},
-    signer::{Result, Signer, common_name},
+    signer::{Result, Signer, check_certificate, common_name},
     token,
 };
-use gtk4::{self as gtk, gio, glib, prelude::*};
-use openssl::x509::X509;
-use std::{cell::RefCell, rc::Rc};
+use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
+use libadwaita::{self as adw, prelude::*};
+use openssl::{asn1::Asn1Time, x509::X509};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
-enum Key {
-    Pkcs12(glib::Bytes),
-    Token { certs: Vec<X509>, ca: Vec<X509> },
+/// Who can sign: a certificate on a card, or an already unlocked certificate file.
+#[derive(Clone)]
+enum Identity {
+    Card(token::Identity),
+    File(Signer),
+}
+
+impl Identity {
+    fn cert(&self) -> &X509 {
+        match self {
+            Identity::Card(card) => &card.cert,
+            Identity::File(signer) => &signer.cert,
+        }
+    }
+
+    fn name(&self) -> String {
+        common_name(self.cert().subject_name())
+    }
+
+    fn is_card(&self) -> bool {
+        matches!(self, Identity::Card(_))
+    }
 }
 
 #[derive(Default)]
@@ -19,150 +43,208 @@ struct State {
     pdf: Option<poppler::Document>,
     /// Top-left corner of the stamp in page points.
     stamp: (f64, f64),
-    key: Option<Key>,
+    identities: Vec<Identity>,
+    selected: Option<Identity>,
 }
 
 struct Ui {
-    window: gtk::ApplicationWindow,
+    window: adw::ApplicationWindow,
+    title: adw::WindowTitle,
+    toasts: adw::ToastOverlay,
+    /// Shows "empty", "pdf" or "file".
+    document: gtk::Stack,
+    file_page: adw::StatusPage,
     preview: gtk::DrawingArea,
-    page: gtk::SpinButton,
-    pades: gtk::CheckButton,
-    cades: gtk::CheckButton,
-    key_label: gtk::Label,
-    certs: gtk::DropDown,
-    secret: gtk::PasswordEntry,
+    side: gtk::Box,
+    format: adw::ComboRow,
+    page: adw::SpinRow,
+    identities: gtk::ListBox,
+    pin: adw::PasswordEntryRow,
+    pin_list: gtk::ListBox,
     sign: gtk::Button,
-    status: gtk::Label,
+    sign_label: gtk::Label,
+    /// An action is running.
+    busy: Cell<bool>,
     state: RefCell<State>,
 }
 
-pub fn open(app: &gtk::Application, file: Option<gio::File>) {
-    let label = |text: &str| {
-        gtk::Label::builder()
-            .label(text)
-            .xalign(0.0)
-            .wrap(true)
-            .wrap_mode(gtk::pango::WrapMode::WordChar)
-            .max_width_chars(36)
-            .build()
-    };
-    let heading = |text: &str| {
-        let l = label(text);
-        l.add_css_class("heading");
-        l
-    };
-    let cades = gtk::CheckButton::with_label("Any file, saved as .p7m (CAdES)");
+pub fn open(app: &adw::Application, file: Option<gio::File>) {
+    let sign_label = gtk::Label::builder()
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let pin = adw::PasswordEntryRow::builder().title("Card PIN").build();
     let ui = Rc::new(Ui {
-        window: gtk::ApplicationWindow::builder()
+        window: adw::ApplicationWindow::builder()
             .application(app)
             .title("OpenTrueSign")
-            .default_width(1000)
-            .default_height(750)
+            .default_width(1040)
+            .default_height(760)
             .build(),
-        preview: gtk::DrawingArea::builder()
-            .hexpand(true)
-            .vexpand(true)
+        title: adw::WindowTitle::new("OpenTrueSign", ""),
+        toasts: adw::ToastOverlay::new(),
+        document: gtk::Stack::builder().hexpand(true).vexpand(true).build(),
+        file_page: adw::StatusPage::builder()
+            .icon_name("text-x-generic-symbolic")
+            .description("The signed copy is saved as a .p7m file, with the original inside.")
             .build(),
-        page: gtk::SpinButton::with_range(1.0, 1.0, 1.0),
-        pades: gtk::CheckButton::builder()
-            .label("PDF with visible signature (PAdES)")
-            .group(&cades)
+        preview: gtk::DrawingArea::new(),
+        side: gtk::Box::new(gtk::Orientation::Vertical, 24),
+        format: adw::ComboRow::builder()
+            .title("Save as")
+            .model(&gtk::StringList::new(&["PDF", "P7M file"]))
             .build(),
-        cades,
-        key_label: label("Nothing selected"),
-        certs: gtk::DropDown::builder().visible(false).build(),
-        secret: gtk::PasswordEntry::builder()
-            .show_peek_icon(true)
-            .placeholder_text("PIN or password")
+        page: adw::SpinRow::with_range(1.0, 1.0, 1.0),
+        identities: boxed_list(),
+        pin_list: boxed_list(),
+        pin,
+        sign: gtk::Button::builder()
+            .child(&sign_label)
+            .css_classes(["suggested-action", "pill"])
             .build(),
-        sign: gtk::Button::with_label("Sign and save…"),
-        status: label(""),
+        sign_label,
+        busy: Cell::new(false),
         state: RefCell::default(),
     });
     ui.preview
         .update_property(&[gtk::accessible::Property::Label("Page preview")]);
-    ui.page
-        .update_property(&[gtk::accessible::Property::Label("Page to stamp")]);
-    ui.sign.add_css_class("suggested-action");
-    ui.status.set_selectable(true);
+    ui.preview.set_cursor_from_name(Some("pointer"));
+    ui.page.set_title("Page");
+    ui.pin_list.append(&ui.pin);
 
     let open = gtk::Button::with_label("Open…");
-    let token = gtk::Button::with_label("Smart card or USB token…");
-    let pkcs12 = gtk::Button::with_label("Certificate file (.p12, .pfx)…");
-    let header = gtk::HeaderBar::new();
-    header.pack_start(&open);
-    ui.window.set_titlebar(Some(&header));
+    let open_first = gtk::Button::builder()
+        .label("Choose a document…")
+        .halign(gtk::Align::Center)
+        .css_classes(["suggested-action", "pill"])
+        .build();
+    ui.document.add_named(
+        &adw::StatusPage::builder()
+            .icon_name("document-edit-symbolic")
+            .title("Sign a document")
+            .description("Drop a file here, or choose one from your computer.")
+            .child(&open_first)
+            .build(),
+        Some("empty"),
+    );
+    ui.document.add_named(&ui.preview, Some("pdf"));
+    ui.document.add_named(&ui.file_page, Some("file"));
 
-    let side = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    side.set_width_request(300);
+    let pkcs12 = gtk::Button::builder()
+        .label("Use a certificate file…")
+        .css_classes(["flat"])
+        .build();
+    let who = adw::PreferencesGroup::builder().title("Signing as").build();
+    who.add(&ui.identities);
+    let look = adw::PreferencesGroup::builder()
+        .title("Signature")
+        .description("Click the page to move the signature.")
+        .build();
+    look.add(&ui.format);
+    look.add(&ui.page);
+    // The hint is about the visible signature, which only a signed PDF has.
+    ui.page
+        .bind_property("sensitive", &look, "description")
+        .transform_to(|_, on: bool| {
+            Some(if on {
+                "Click the page to move the signature."
+            } else {
+                ""
+            })
+        })
+        .sync_create()
+        .build();
+    ui.side.append(&who);
+    ui.side.append(&ui.pin_list);
+    ui.side.append(&pkcs12);
+    ui.side.append(&look);
     for set_margin in [
         gtk::Box::set_margin_top,
         gtk::Box::set_margin_bottom,
         gtk::Box::set_margin_start,
         gtk::Box::set_margin_end,
     ] {
-        set_margin(&side, 12);
+        set_margin(&ui.side, 18);
     }
-    side.append(&heading("Signature type"));
-    side.append(&ui.pades);
-    side.append(&ui.cades);
-    side.append(&heading("Page to stamp"));
-    side.append(&ui.page);
-    side.append(&label("Click the page to move the stamp."));
-    side.append(&heading("Sign with"));
-    side.append(&token);
-    side.append(&pkcs12);
-    side.append(&ui.key_label);
-    side.append(&ui.certs);
-    side.append(&ui.secret);
-    side.append(&ui.sign);
-    side.append(&ui.status);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .vexpand(true)
+        .child(&ui.side)
+        .build();
+    for set_margin in [
+        gtk::Button::set_margin_top,
+        gtk::Button::set_margin_bottom,
+        gtk::Button::set_margin_start,
+        gtk::Button::set_margin_end,
+    ] {
+        set_margin(&ui.sign, 18);
+    }
+    let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    panel.set_size_request(360, -1);
+    panel.set_hexpand(false); // its rows would claim half the window
+    panel.append(&scroll);
+    panel.append(&ui.sign);
+
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    content.append(&ui.preview);
+    content.append(&ui.document);
     content.append(&gtk::Separator::new(gtk::Orientation::Vertical));
-    content.append(&side);
-    ui.window.set_child(Some(&content));
+    content.append(&panel);
+    ui.toasts.set_child(Some(&content));
+    let header = adw::HeaderBar::builder().title_widget(&ui.title).build();
+    header.pack_start(&open);
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&header);
+    view.set_content(Some(&ui.toasts));
+    ui.window.set_content(Some(&view));
 
-    on_click(&open, &ui, async |ui| {
-        if let Some(file) = choose(&ui, "Open a document", None).await {
-            ui.load(file).await?;
-        }
-        Ok(())
-    });
-    on_click(&pkcs12, &ui, async |ui| {
-        let Some(file) = choose(&ui, "Choose a certificate file", Some(&["*.p12", "*.pfx"])).await
-        else {
-            return Ok(());
-        };
-        let bytes = file.load_bytes_future().await?.0;
-        ui.set_key(Key::Pkcs12(bytes), &name(&file));
-        Ok(())
-    });
-    on_click(&token, &ui, async |ui| {
-        let Some(file) = choose(&ui, "Choose your card's PKCS#11 driver", Some(&["*.so*"])).await
-        else {
-            return Ok(());
-        };
-        let path = file.path().ok_or("The driver must be a local file")?;
-        ui.status.set_text("Reading the card…");
-        let (certs, ca) = gio::spawn_blocking(move || token::certificates(&path))
-            .await
-            .map_err(|_| "Reading the card failed")??;
-        let names: Vec<String> = certs.iter().map(|c| common_name(c)).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        ui.certs.set_model(Some(&gtk::StringList::new(&names)));
-        ui.set_key(Key::Token { certs, ca }, &name(&file));
-        ui.status.set_text("");
-        Ok(())
-    });
+    for button in [&open, &open_first] {
+        on_click(button, &ui, async |ui| {
+            if let Some(file) = choose(&ui, "Open a document", None).await {
+                ui.load(file).await?;
+            }
+            Ok(())
+        });
+    }
+    on_click(&pkcs12, &ui, Ui::add_file_identity);
     on_click(&ui.sign, &ui, Ui::sign);
-
-    ui.page.connect_value_changed(glib::clone!(
-        #[weak(rename_to = area)]
-        ui.preview,
-        move |_| area.queue_draw()
+    let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
+    drop.connect_drop(glib::clone!(
+        #[weak]
+        ui,
+        #[upgrade_or]
+        false,
+        move |_, value, _, _| {
+            let Ok(file) = value.get::<gio::File>() else {
+                return false;
+            };
+            if ui.busy.get() {
+                return false;
+            }
+            run(&ui, async move |ui| ui.load(file).await);
+            true
+        }
     ));
-    ui.pades.connect_toggled(glib::clone!(
+    view.add_controller(drop);
+
+    ui.pin.connect_changed(glib::clone!(
+        #[weak]
+        ui,
+        move |_| ui.refresh()
+    ));
+    ui.pin.connect_entry_activated(glib::clone!(
+        #[weak]
+        ui,
+        move |_| {
+            if ui.sign.is_sensitive() {
+                ui.sign.emit_clicked();
+            }
+        }
+    ));
+    ui.page.connect_value_notify(glib::clone!(
+        #[weak]
+        ui,
+        move |_| ui.preview.queue_draw()
+    ));
+    ui.format.connect_selected_notify(glib::clone!(
         #[weak]
         ui,
         move |_| ui.refresh()
@@ -188,16 +270,40 @@ pub fn open(app: &gtk::Application, file: Option<gio::File>) {
     ));
     ui.preview.add_controller(click);
 
+    ui.show_identities();
     ui.refresh();
     ui.window.present();
     if let Some(file) = file {
         run(&ui, async move |ui| ui.load(file).await);
     }
+    watch_for_card(&ui);
     // The signal handlers hold weak references, the window keeps the state alive.
     let keep = RefCell::new(Some(ui.clone()));
     ui.window.connect_destroy(move |_| {
         keep.take();
     });
+}
+
+/// Looks for a card until there is one, so that inserting it is all the user has to do.
+fn watch_for_card(ui: &Rc<Ui>) {
+    let ui = Rc::downgrade(ui);
+    glib::spawn_future_local(async move {
+        while let Some(ui) = ui.upgrade() {
+            let has_card = ui.state.borrow().identities.iter().any(Identity::is_card);
+            if !has_card && !ui.busy.get() {
+                ui.find_cards().await;
+            }
+            drop(ui);
+            glib::timeout_future(Duration::from_secs(3)).await;
+        }
+    });
+}
+
+fn boxed_list() -> gtk::ListBox {
+    gtk::ListBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build()
 }
 
 fn on_click(
@@ -212,22 +318,26 @@ fn on_click(
     ));
 }
 
-/// Runs an action with the window locked, showing any error in the status line.
+/// Runs an action with the window locked, showing any error in a dialog.
 fn run(ui: &Rc<Ui>, action: impl AsyncFnOnce(Rc<Ui>) -> Result<()> + 'static) {
     let ui = ui.clone();
     glib::spawn_future_local(async move {
-        let content = ui.window.child();
+        let content = ui.window.content();
+        ui.busy.set(true);
         if let Some(c) = &content {
             c.set_sensitive(false);
         }
-        ui.status.set_text("");
-        if let Err(e) = action(ui.clone()).await {
-            ui.status.set_text(&e.to_string());
-        }
+        let result = action(ui.clone()).await;
         if let Some(c) = &content {
             c.set_sensitive(true);
         }
+        ui.busy.set(false);
         ui.refresh();
+        if let Err(e) = result {
+            let dialog = adw::AlertDialog::new(Some("That did not work"), Some(&e.to_string()));
+            dialog.add_response("close", "Close");
+            dialog.present(Some(&ui.window));
+        }
     });
 }
 
@@ -246,17 +356,34 @@ fn name(file: &gio::File) -> String {
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
 }
 
+/// "Issued by … · valid until …", or why the certificate cannot be used.
+fn describe(cert: &X509) -> Result<String> {
+    check_certificate(cert)?;
+    let left = Asn1Time::from_unix(0)?.diff(cert.not_after())?;
+    let until =
+        glib::DateTime::from_unix_local(i64::from(left.days) * 86400 + i64::from(left.secs))?;
+    Ok(format!(
+        "Issued by {}\nValid until {}",
+        common_name(cert.issuer_name()),
+        until.format("%-d %B %Y")?
+    ))
+}
+
 impl Ui {
     async fn load(&self, file: gio::File) -> Result<()> {
         let bytes = file.load_bytes_future().await?.0;
         let pdf = poppler::Document::from_bytes(&bytes, None).ok();
         let pages = pdf.as_ref().map_or(1, |d| d.n_pages());
+        let name = name(&file);
         self.window
-            .set_title(Some(&format!("{} - OpenTrueSign", name(&file))));
+            .set_title(Some(&format!("{name} - OpenTrueSign")));
+        self.title.set_subtitle(&name);
+        self.file_page.set_title(&glib::markup_escape_text(&name));
         self.page.set_range(1.0, pages.into());
         self.page.set_value(pages.into());
-        self.pades.set_active(pdf.is_some());
-        self.cades.set_active(pdf.is_none());
+        self.format.set_selected(if pdf.is_some() { 0 } else { 1 });
+        self.document
+            .set_visible_child_name(if pdf.is_some() { "pdf" } else { "file" });
         let height = pdf
             .as_ref()
             .and_then(|d| d.page(pages - 1))
@@ -268,20 +395,161 @@ impl Ui {
         Ok(())
     }
 
-    fn set_key(&self, key: Key, name: &str) {
-        self.certs.set_visible(matches!(key, Key::Token { .. }));
-        self.key_label.set_text(name);
-        self.secret.set_text("");
-        self.secret.grab_focus();
-        self.state.borrow_mut().key = Some(key);
+    /// Replaces the cards in the list with those inserted now.
+    async fn find_cards(self: &Rc<Self>) {
+        let found = gio::spawn_blocking(|| token::identities(&token::drivers())).await;
+        let cards = found.unwrap_or_default().into_iter().map(Identity::Card);
+        {
+            let mut state = self.state.borrow_mut();
+            let had_card = state.identities.iter().any(Identity::is_card);
+            if cards.len() == 0 && !had_card {
+                return;
+            }
+            let files = state.identities.drain(..).filter(|i| !i.is_card());
+            let all: Vec<_> = cards.chain(files).collect();
+            state.selected = state
+                .selected
+                .take()
+                .and_then(|s| all.iter().find(|i| i.cert() == s.cert()))
+                .or_else(|| all.iter().find(|i| check_certificate(i.cert()).is_ok()))
+                .cloned();
+            state.identities = all;
+        }
+        self.show_identities();
+        self.refresh();
+    }
+
+    /// Unlocks a certificate file right away, as its owner is unreadable before that.
+    async fn add_file_identity(self: Rc<Self>) -> Result<()> {
+        let Some(file) = choose(
+            &self,
+            "Choose a certificate file",
+            Some(&["*.p12", "*.pfx"]),
+        )
+        .await
+        else {
+            return Ok(());
+        };
+        let der = file.load_bytes_future().await?.0;
+        let mut message = format!("Enter the password of {}.", name(&file));
+        let signer = loop {
+            // A new field each time, as a reused one does not get the focus.
+            let password = adw::PasswordEntryRow::builder()
+                .title("Password")
+                .activates_default(true)
+                .build();
+            let list = boxed_list();
+            list.append(&password);
+            let dialog = adw::AlertDialog::new(Some("Unlock certificate"), Some(&message));
+            dialog.add_responses(&[("cancel", "Cancel"), ("unlock", "Unlock")]);
+            dialog.set_response_appearance("unlock", adw::ResponseAppearance::Suggested);
+            dialog.set_default_response(Some("unlock"));
+            dialog.set_close_response("cancel");
+            dialog.set_extra_child(Some(&list));
+            dialog.set_focus(Some(&password));
+            let answer = dialog.choose_future(Some(&self.window)).await;
+            if answer != "unlock" {
+                return Ok(());
+            }
+            match Signer::from_pkcs12(&der, &password.text()) {
+                Ok(signer) => break signer,
+                Err(e) => message = format!("{e}."),
+            }
+        };
+        let identity = Identity::File(signer);
+        {
+            let mut state = self.state.borrow_mut();
+            state.identities.retain(|i| i.cert() != identity.cert());
+            if check_certificate(identity.cert()).is_ok() {
+                state.selected = Some(identity.clone());
+            }
+            state.identities.push(identity);
+        }
+        self.show_identities();
+        Ok(())
+    }
+
+    fn show_identities(self: &Rc<Self>) {
+        while let Some(row) = self.identities.first_child() {
+            self.identities.remove(&row);
+        }
+        let state = self.state.borrow();
+        if state.identities.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title("Insert your card or USB token")
+                .subtitle(if token::drivers().is_empty() {
+                    "Your card maker's software is not installed on this computer yet."
+                } else {
+                    "Your name appears here when it is found."
+                })
+                .build();
+            row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
+            self.identities.append(&row);
+        }
+        let mut group: Option<gtk::CheckButton> = None;
+        for identity in &state.identities {
+            let name = identity.name();
+            let details = describe(identity.cert());
+            let row = adw::ActionRow::builder()
+                .use_markup(false)
+                .title(&name)
+                .sensitive(details.is_ok())
+                .subtitle(details.unwrap_or_else(|e| e.to_string()))
+                .build();
+            row.add_prefix(&adw::Avatar::new(40, Some(&name), true));
+            let check = gtk::CheckButton::builder()
+                .valign(gtk::Align::Center)
+                .active(
+                    state
+                        .selected
+                        .as_ref()
+                        .is_some_and(|s| s.cert() == identity.cert()),
+                )
+                .build();
+            check.set_group(group.as_ref());
+            // With one identity there is nothing to choose.
+            check.set_visible(state.identities.len() > 1);
+            row.add_suffix(&check);
+            row.set_activatable_widget(Some(&check));
+            check.connect_toggled(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                #[strong]
+                identity,
+                move |check| {
+                    if check.is_active() {
+                        ui.state.borrow_mut().selected = Some(identity.clone());
+                        // Never offer a PIN typed for one card to another.
+                        ui.pin.set_text("");
+                        ui.refresh();
+                    }
+                }
+            ));
+            group.get_or_insert(check);
+            self.identities.append(&row);
+        }
+    }
+
+    fn signs_pdf(&self) -> bool {
+        self.format.selected() == 0
     }
 
     fn refresh(&self) {
         let state = self.state.borrow();
-        self.pades.set_sensitive(state.pdf.is_some());
-        self.page.set_sensitive(self.pades.is_active());
-        self.sign
-            .set_sensitive(state.file.is_some() && state.key.is_some());
+        let is_pdf = state.pdf.is_some();
+        let card = state.selected.as_ref().is_some_and(Identity::is_card);
+        self.format.set_sensitive(is_pdf);
+        self.page.set_sensitive(is_pdf && self.signs_pdf());
+        self.pin_list.set_visible(card);
+        self.sign_label.set_text(&match &state.selected {
+            Some(identity) => format!("Sign as {}", identity.name()),
+            None => "Sign".into(),
+        });
+        self.sign.set_sensitive(
+            state.file.is_some()
+                && state.selected.is_some()
+                && !(card && self.pin.text().is_empty()),
+        );
         self.preview.queue_draw();
     }
 
@@ -292,10 +560,10 @@ impl Ui {
             .borrow()
             .pdf
             .as_ref()?
-            .page(self.page.value_as_int() - 1)?;
+            .page(self.page.value() as i32 - 1)?;
         let (w, h) = page.size();
         let (area_w, area_h) = (self.preview.width() as f64, self.preview.height() as f64);
-        let scale = ((area_w - 24.0) / w).min((area_h - 24.0) / h).max(0.01);
+        let scale = ((area_w - 48.0) / w).min((area_h - 48.0) / h).max(0.01);
         Some((
             page,
             scale,
@@ -311,60 +579,61 @@ impl Ui {
         let (w, h) = page.size();
         cr.translate(left, top);
         cr.scale(scale, scale);
+        // A soft shadow under the page.
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.05);
+        for spread in [1.0, 2.0, 3.0, 4.0] {
+            cr.rectangle(-spread, 1.0 - spread, w + 2.0 * spread, h + 2.0 * spread);
+            cr.fill()?;
+        }
         cr.set_source_rgb(1.0, 1.0, 1.0);
         cr.rectangle(0.0, 0.0, w, h);
         cr.fill()?;
         cr.save()?;
         page.render(cr);
         cr.restore()?;
-        if self.pades.is_active() {
-            let (x, y) = self.state.borrow().stamp;
+        if self.signs_pdf() {
+            let state = self.state.borrow();
+            let (x, y) = state.stamp;
             // Same clamping as pades::stamp_rect.
             let x = x.min(w - STAMP_WIDTH).max(0.0);
             let y = y.min(h - STAMP_HEIGHT).max(0.0);
             cr.rectangle(x, y, STAMP_WIDTH, STAMP_HEIGHT);
-            cr.set_source_rgba(0.1, 0.4, 0.9, 0.15);
+            cr.set_source_rgba(0.1, 0.4, 0.9, 0.12);
             cr.fill_preserve()?;
             cr.set_source_rgb(0.1, 0.4, 0.9);
             cr.set_line_width(1.0);
             cr.stroke()?;
+            cr.rectangle(x, y, STAMP_WIDTH, STAMP_HEIGHT);
+            cr.clip();
             cr.set_font_size(10.0);
-            cr.move_to(x + 6.0, y + 15.0);
-            cr.show_text("Signed digitally by")?;
+            let name = state
+                .selected
+                .as_ref()
+                .map_or("Your name".into(), Identity::name);
+            let now = glib::DateTime::now_local().and_then(|now| {
+                pades::stamp_lines(&name, &now).map_err(|_| glib::bool_error!("no time"))
+            });
+            for (line, up) in now.iter().flatten().zip([35.0, 21.0, 8.0]) {
+                cr.move_to(x + 6.0, y + STAMP_HEIGHT - up);
+                cr.show_text(line)?;
+            }
         }
         Ok(())
     }
 
     async fn sign(self: Rc<Self>) -> Result<()> {
-        let pades = self.pades.is_active();
-        let secret = self.secret.text();
-        let (source, data, at, unlock) = {
+        let pades = self.signs_pdf();
+        let pin = self.pin.text();
+        let (source, data, at, identity) = {
             let state = self.state.borrow();
             let (file, data) = state.file.clone().ok_or("Open a document first")?;
             let at = Placement {
-                page: self.page.value_as_int() as u32,
+                page: self.page.value() as u32,
                 x: state.stamp.0,
                 y: state.stamp.1,
             };
-            let unlock: Box<dyn FnOnce() -> Result<Signer> + Send> = match &state.key {
-                Some(Key::Pkcs12(der)) => {
-                    let der = der.clone();
-                    Box::new(move || Signer::from_pkcs12(&der, &secret))
-                }
-                Some(Key::Token { certs, ca }) => {
-                    if secret.is_empty() {
-                        return Err("Enter the card's PIN".into());
-                    }
-                    let cert = certs
-                        .get(self.certs.selected() as usize)
-                        .ok_or("Choose a certificate")?
-                        .clone();
-                    let ca = ca.clone();
-                    Box::new(move || token::unlock(cert, ca, &secret))
-                }
-                None => return Err("Choose what to sign with first".into()),
-            };
-            (file, data, at, unlock)
+            let identity = state.selected.clone().ok_or("Choose who signs first")?;
+            (file, data, at, identity)
         };
 
         let original = name(&source);
@@ -384,23 +653,34 @@ impl Ui {
         };
 
         // Never keep the PIN: retrying a wrong one by accident can block the card.
-        self.secret.set_text("");
-        self.status.set_text("Signing…");
+        self.pin.set_text("");
+        self.sign_label.set_text("Signing…");
+        let is_card = identity.is_card();
         let signed = gio::spawn_blocking(move || {
-            let signer = unlock()?;
-            if pades {
-                pades::sign(&data, &signer, at, &glib::DateTime::now_local()?)
-            } else {
-                signer.sign_enveloped(&data)
+            let sign = |signer: &Signer| {
+                if pades {
+                    pades::sign(&data, signer, at, &glib::DateTime::now_local()?)
+                } else {
+                    signer.sign_enveloped(&data)
+                }
+            };
+            match &identity {
+                Identity::Card(card) => token::unlock(card, &pin, sign),
+                Identity::File(signer) => sign(signer),
             }
         })
         .await
-        .map_err(|_| "Signing failed unexpectedly")??;
+        .map_err(|_| "Signing failed unexpectedly")?;
+        if signed.is_err() && is_card {
+            self.find_cards().await; // it may have been taken out
+        }
         target
-            .replace_contents_future(signed, None, false, gio::FileCreateFlags::NONE)
+            .replace_contents_future(signed?, None, false, gio::FileCreateFlags::NONE)
             .await
             .map_err(|(_, e)| e)?;
-        self.status.set_text(&format!("Saved {}", name(&target)));
+        let toast = adw::Toast::new(&format!("Saved {}", name(&target)));
+        toast.set_use_markup(false);
+        self.toasts.add_toast(toast);
         Ok(())
     }
 }

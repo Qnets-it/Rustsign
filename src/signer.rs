@@ -6,7 +6,7 @@ use openssl::{
     pkcs12::Pkcs12,
     pkey::{PKey, Private},
     stack::Stack,
-    x509::{X509, X509Ref},
+    x509::{X509, X509NameRef, X509Ref},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -15,6 +15,7 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 const CMS_CADES: u32 = 0x10_0000;
 const CMS_NO_SIGNING_TIME: u32 = 0x40_0000; // OpenSSL 3.5+
 
+#[derive(Clone)]
 pub struct Signer {
     pub cert: X509,
     pub key: PKey<Private>,
@@ -69,7 +70,8 @@ impl Signer {
     }
 }
 
-fn check_certificate(cert: &X509Ref) -> Result<()> {
+/// Why the certificate cannot sign right now, if so.
+pub fn check_certificate(cert: &X509Ref) -> Result<()> {
     let now = Asn1Time::days_from_now(0)?;
     if cert.not_after() < now {
         return Err(format!("The certificate expired on {}", cert.not_after()).into());
@@ -84,12 +86,11 @@ fn check_certificate(cert: &X509Ref) -> Result<()> {
     Ok(())
 }
 
-pub fn common_name(cert: &X509Ref) -> String {
-    let subject = cert.subject_name();
-    subject
-        .entries_by_nid(Nid::COMMONNAME)
+/// The name of a certificate's owner (`subject_name`) or of who vouches for it (`issuer_name`).
+pub fn common_name(name: &X509NameRef) -> String {
+    name.entries_by_nid(Nid::COMMONNAME)
         .next()
-        .or_else(|| subject.entries().next())
+        .or_else(|| name.entries().next())
         .and_then(|e| e.data().to_string().ok())
-        .map_or_else(|| "Unknown signer".into(), |s| s.to_string())
+        .map_or_else(|| "Unknown".into(), |s| s.to_string())
 }
