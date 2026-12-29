@@ -1,42 +1,75 @@
+<div align="center">
+
+<img src="packaging/appimage/network.qnets.OpenTrueSign.svg" width="112" alt="">
+
 # OpenTrueSign
 
-Signs documents with a smart card, USB token or `.p12` file.
+**Sign documents with a smart card, USB token or `.p12` file.**
 
-- **PAdES**: a PDF with a visible "Signed digitally by" stamp
-- **CAdES**: any file, saved as `.p7m`
+[Download](#download) · [Cards and drivers](#cards-and-drivers) · [Development](#development)
 
-## Run
+<img src="docs/screenshot.png" width="820" alt="OpenTrueSign showing a rental agreement, with the signature stamp placed on the page and the signer's name read from the card">
+
+</div>
+
+## Features
+
+- 🪪 **Finds your card by itself**: insert it and your name appears
+- 🖋️ **Visible signatures**: click the page to place the "Signed digitally by" stamp
+- 📎 **Signs any file**, not only PDFs
+- 🔑 **No card?** Use a `.p12` certificate file
+
+| Format | Works on | You get |
+| --- | --- | --- |
+| **PAdES** | PDF | a signed PDF with a visible stamp |
+| **CAdES** | any file | a `.p7m` with the original inside |
+
+## Download
+
+Get the AppImage from the [releases page](https://git.qnets.network/Qnets/qnets-opentruesign/releases), then:
+
+```sh
+chmod +x OpenTrueSign-*-x86_64.AppImage
+./OpenTrueSign-*-x86_64.AppImage
+```
+
+It runs on x86_64 systems from 2025 on (glibc 2.41: Debian 13, Ubuntu 25.04, Fedora 42).
+Reading cards needs `pcscd` and the card's driver, such as OpenSC, installed on the system.
+
+Or run it from source with [Nix](https://nixos.org):
 
 ```sh
 nix develop -c cargo run --release
 ```
 
-Insert your card and your name appears: the app finds the card's driver by itself.
-It knows OpenSC and the common makers' drivers in the usual system folders (see `src/token.rs`).
+## Cards and drivers
+
+The app knows OpenSC and the common makers' drivers in the usual system folders (see [`src/token.rs`](src/token.rs)).
 For a driver somewhere else, set `OPENTRUESIGN_DRIVERS=/path/to/driver.so`.
 
-### Bit4id cards and tokens need Bit4id's driver
+### Bit4id
 
-Legally valid signatures (*firma digitale*) with these cards need the maker's own driver.
-It is closed source and we cannot distribute it, so install it yourself:
+> [!IMPORTANT]
+> Legally valid signatures (*firma digitale*) with Bit4id cards and tokens need Bit4id's own driver.
+> It is closed source and we cannot distribute it, so install it yourself.
 
-- **Debian, Ubuntu, Fedora**: the `.deb` or `.rpm` inside
-  [Bit4id_Middleware.zip](https://cdn.bit4id.com/es/soporte/downloads/middleware/Bit4id_Middleware.zip)
-- **Arch**: [`bit4id-xpki`](https://aur.archlinux.org/packages/bit4id-xpki) from the AUR
-- **`nix develop`** on x86_64: nothing to do, it downloads the driver from Bit4id
+| System | How to install |
+| --- | --- |
+| **Debian, Ubuntu, Fedora** | the `.deb` or `.rpm` inside [Bit4id_Middleware.zip](https://cdn.bit4id.com/es/soporte/downloads/middleware/Bit4id_Middleware.zip) |
+| **Arch** | [`bit4id-xpki`](https://aur.archlinux.org/packages/bit4id-xpki) from the AUR |
+| **`nix develop`** on x86_64 | nothing to do, it downloads the driver from Bit4id |
 
-Without it, `nix develop` can still sign with the card's login certificate, which is not a legal signature.
+Without it, `nix develop` can still sign with the card's login certificate, which is **not** a legal signature.
 That uses an OpenSC with [unmerged support for Bit4id cards](https://github.com/OpenSC/OpenSC/pull/4025).
 
-## Release
+## Not supported yet
 
-Every push to a branch builds the AppImage and replaces the `nightly` prerelease.
-Pushing a tag like `v1.2.3` publishes it as a release instead (`.forgejo/workflows/release.yml`).
-It runs on x86_64 systems from 2025 on (glibc 2.41: Debian 13, Ubuntu 25.04, Fedora 42).
-Reading cards needs `pcscd` and the card's driver, such as OpenSC, installed on the system.
-Bit4id cards need Bit4id's driver, see above.
+- [ ] Timestamps and long-term signatures (only the basic B-B level)
+- [ ] Verifying signatures, and EU trusted lists
 
-## Test
+## Development
+
+### Test
 
 ```sh
 nix develop -c ./check.sh
@@ -44,7 +77,11 @@ nix develop -c ./check.sh
 
 This also checks the signatures with poppler, qpdf and openssl, and signs with a software smart card.
 
-## Not supported yet
+### Release
 
-- Timestamps and long-term signatures (only the basic B-B level)
-- Verifying signatures, and EU trusted lists
+| Push | Publishes |
+| --- | --- |
+| any branch | an AppImage that replaces the `nightly` prerelease |
+| a tag like `v1.2.3` | an AppImage as a release |
+
+Both are built by [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml).
