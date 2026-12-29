@@ -15,6 +15,12 @@ Insert your card and your name appears: the app finds the card's driver by itsel
 It knows OpenSC and the common makers' drivers in the usual system folders (see `src/token.rs`).
 For a driver somewhere else, set `OPENTRUESIGN_DRIVERS=/path/to/driver.so`.
 
+## Release
+
+Pushing a tag like `v1.2.3` builds the AppImage and publishes it as a release (`.forgejo/workflows/release.yml`).
+It runs on x86_64 systems from 2025 on (glibc 2.41: Debian 13, Ubuntu 25.04, Fedora 42).
+Reading cards needs `pcscd` and the card's driver, such as OpenSC, installed on the system.
+
 ## Test
 
 ```sh

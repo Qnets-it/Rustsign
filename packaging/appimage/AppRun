@@ -1,0 +1,6 @@
+#!/bin/sh
+here=$(dirname "$(readlink -f "$0")")
+export OPENSSL_MODULES="$here/usr/lib/ossl-modules"
+export GDK_PIXBUF_MODULE_FILE="$here/usr/lib/loaders.cache"
+export XDG_DATA_DIRS="$here/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+exec "$here/usr/bin/opentruesign" "$@"

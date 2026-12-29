@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OpenTrueSign
+Comment=Sign documents with a smart card, USB token or certificate file
+Exec=opentruesign %f
+Icon=network.qnets.OpenTrueSign
+Categories=Office;
+MimeType=application/pdf;
