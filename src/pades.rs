@@ -56,6 +56,20 @@ pub fn stamp_lines(name: &str, when: &DateTime) -> Result<[String; 3]> {
     ])
 }
 
+/// One signature per stamp, each covering those before it.
+pub fn sign_all(
+    pdf: &[u8],
+    signer: &Signer,
+    stamps: &[Placement],
+    when: &DateTime,
+) -> Result<Vec<u8>> {
+    let mut signed = pdf.to_vec();
+    for at in stamps {
+        signed = sign(&signed, signer, *at, when)?;
+    }
+    Ok(signed)
+}
+
 pub fn sign(pdf: &[u8], signer: &Signer, at: Placement, when: &DateTime) -> Result<Vec<u8>> {
     let prev = Document::load_mem(pdf)?;
     if prev.is_encrypted() || prev.was_encrypted() {

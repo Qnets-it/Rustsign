@@ -40,15 +40,35 @@ impl Identity {
     }
 }
 
-#[derive(Default)]
 struct State {
     /// The bytes read when the file was opened, so what is previewed is what gets signed.
     file: Option<(gio::File, glib::Bytes)>,
     pdf: Option<poppler::Document>,
-    /// Its page is the one shown.
-    stamp: Placement,
+    /// Where to sign, one signature each. Never empty.
+    stamps: Vec<Placement>,
+    /// The stamp that the page and size rows are about. Its page is the one shown.
+    current: usize,
     identities: Vec<Identity>,
     selected: Option<Identity>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            file: None,
+            pdf: None,
+            stamps: vec![Placement::default()],
+            current: 0,
+            identities: vec![],
+            selected: None,
+        }
+    }
+}
+
+impl State {
+    fn stamp(&mut self) -> &mut Placement {
+        &mut self.stamps[self.current]
+    }
 }
 
 /// What dragging on the page does.
@@ -73,6 +93,9 @@ struct Ui {
     /// In percent.
     size: adw::SpinRow,
     drag: Cell<Option<Drag>>,
+    /// The stamps, when there are several.
+    stamps: gtk::ListBox,
+    add_stamp: gtk::Button,
     identities: gtk::ListBox,
     pin: adw::PasswordEntryRow,
     pin_list: gtk::ListBox,
@@ -112,6 +135,11 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         page: adw::SpinRow::with_range(1.0, 1.0, 1.0),
         size: adw::SpinRow::with_range(50.0, 300.0, 10.0),
         drag: Cell::default(),
+        stamps: boxed_list(),
+        add_stamp: gtk::Button::builder()
+            .label("Add another signature")
+            .css_classes(["flat"])
+            .build(),
         identities: boxed_list(),
         pin_list: boxed_list(),
         pin,
@@ -175,6 +203,8 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     ui.side.append(&ui.pin_list);
     ui.side.append(&pkcs12);
     ui.side.append(&look);
+    ui.side.append(&ui.stamps);
+    ui.side.append(&ui.add_stamp);
     for set_margin in [
         gtk::Box::set_margin_top,
         gtk::Box::set_margin_bottom,
@@ -265,13 +295,33 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     ui.page.connect_value_notify(glib::clone!(
         #[weak]
         ui,
-        move |_| ui.preview.queue_draw()
+        move |page| {
+            let page = page.value() as u32;
+            let current = {
+                let mut state = ui.state.borrow_mut();
+                state.stamp().page = page;
+                state.current
+            };
+            if let Some(row) = ui
+                .stamps
+                .row_at_index(current as i32)
+                .and_downcast::<adw::ActionRow>()
+            {
+                row.set_subtitle(&format!("Page {page}"));
+            }
+            ui.preview.queue_draw();
+        }
+    ));
+    ui.add_stamp.connect_clicked(glib::clone!(
+        #[weak]
+        ui,
+        move |_| ui.add_stamp()
     ));
     ui.size.connect_value_notify(glib::clone!(
         #[weak]
         ui,
         move |size| {
-            ui.state.borrow_mut().stamp.size = size.value() / 100.0;
+            ui.state.borrow_mut().stamp().size = size.value() / 100.0;
             ui.preview.queue_draw();
         }
     ));
@@ -409,7 +459,7 @@ fn describe(cert: &X509) -> Result<String> {
 }
 
 impl Ui {
-    async fn load(&self, file: gio::File) -> Result<()> {
+    async fn load(self: Rc<Self>, file: gio::File) -> Result<()> {
         let bytes = file.load_bytes_future().await?.0;
         let pdf = poppler::Document::from_bytes(&bytes, None).ok();
         let pages = pdf.as_ref().map_or(1, |d| d.n_pages());
@@ -418,8 +468,6 @@ impl Ui {
             .set_title(Some(&format!("{name} - OpenTrueSign")));
         self.title.set_subtitle(&name);
         self.file_page.set_title(&glib::markup_escape_text(&name));
-        self.page.set_range(1.0, pages.into());
-        self.page.set_value(pages.into());
         self.format.set_selected(if pdf.is_some() { 0 } else { 1 });
         self.document
             .set_visible_child_name(if pdf.is_some() { "pdf" } else { "file" });
@@ -427,11 +475,22 @@ impl Ui {
             .as_ref()
             .and_then(|d| d.page(pages - 1))
             .map_or(0.0, |p| p.size().1);
-        let mut state = self.state.borrow_mut();
-        state.stamp.x = 36.0;
-        state.stamp.y = height - STAMP_HEIGHT * state.stamp.size - 36.0;
-        state.pdf = pdf;
-        state.file = Some((file, bytes));
+        {
+            let mut state = self.state.borrow_mut();
+            let size = state.stamp().size;
+            state.stamps = vec![Placement {
+                page: pages as u32,
+                x: 36.0,
+                y: height - STAMP_HEIGHT * size - 36.0,
+                size,
+            }];
+            state.current = 0;
+            state.pdf = pdf;
+            state.file = Some((file, bytes));
+        }
+        self.page.set_range(1.0, pages.into());
+        self.page.set_value(pages.into());
+        self.show_stamps();
         Ok(())
     }
 
@@ -570,6 +629,90 @@ impl Ui {
         }
     }
 
+    /// Adds a stamp above the current one, or below it at the top of the page.
+    fn add_stamp(self: &Rc<Self>) {
+        {
+            let mut state = self.state.borrow_mut();
+            let mut at = *state.stamp();
+            let step = STAMP_HEIGHT * at.size + 12.0;
+            at.y += if at.y >= step { -step } else { step };
+            state.stamps.push(at);
+            state.current = state.stamps.len() - 1;
+        }
+        self.show_stamps();
+        self.preview.queue_draw();
+    }
+
+    fn select_stamp(&self, index: usize) {
+        let at = {
+            let mut state = self.state.borrow_mut();
+            state.current = index;
+            *state.stamp()
+        };
+        self.page.set_value(at.page.into());
+        self.size.set_value(at.size * 100.0);
+        self.preview.queue_draw();
+    }
+
+    fn show_stamps(self: &Rc<Self>) {
+        while let Some(row) = self.stamps.first_child() {
+            self.stamps.remove(&row);
+        }
+        let (stamps, current) = {
+            let state = self.state.borrow();
+            (state.stamps.clone(), state.current)
+        };
+        self.stamps.set_visible(stamps.len() > 1);
+        let mut group: Option<gtk::CheckButton> = None;
+        for (i, at) in stamps.iter().enumerate() {
+            let row = adw::ActionRow::builder()
+                .title(format!("Signature {}", i + 1))
+                .subtitle(format!("Page {}", at.page))
+                .build();
+            let check = gtk::CheckButton::builder()
+                .valign(gtk::Align::Center)
+                .active(i == current)
+                .build();
+            check.set_group(group.as_ref());
+            check.connect_toggled(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |check| {
+                    if check.is_active() {
+                        ui.select_stamp(i);
+                    }
+                }
+            ));
+            let remove = gtk::Button::builder()
+                .icon_name("user-trash-symbolic")
+                .tooltip_text("Remove this signature")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat"])
+                .build();
+            remove.connect_clicked(glib::clone!(
+                #[weak(rename_to = ui)]
+                self,
+                move |_| {
+                    let current = {
+                        let mut state = ui.state.borrow_mut();
+                        state.stamps.remove(i);
+                        if state.current > i || state.current == state.stamps.len() {
+                            state.current -= 1;
+                        }
+                        state.current
+                    };
+                    ui.show_stamps();
+                    ui.select_stamp(current);
+                }
+            ));
+            row.add_prefix(&check);
+            row.set_activatable_widget(Some(&check));
+            row.add_suffix(&remove);
+            group.get_or_insert(check);
+            self.stamps.append(&row);
+        }
+    }
+
     fn signs_pdf(&self) -> bool {
         self.format.selected() == 0
     }
@@ -582,6 +725,8 @@ impl Ui {
         for row in [&self.page, &self.size] {
             row.set_sensitive(is_pdf && self.signs_pdf());
         }
+        self.stamps.set_sensitive(is_pdf && self.signs_pdf());
+        self.add_stamp.set_visible(is_pdf && self.signs_pdf());
         self.pin_list.set_visible(card);
         self.sign_label.set_text(&match &state.selected {
             Some(identity) => format!("Sign as {}", identity.name()),
@@ -615,7 +760,7 @@ impl Ui {
     }
 
     /// Starts a drag: on the stamp's corner to resize it, elsewhere to move it there.
-    fn grab_stamp(&self, x: f64, y: f64) {
+    fn grab_stamp(self: &Rc<Self>, x: f64, y: f64) {
         self.drag.set(None);
         let Some((page, scale, left, top)) = self.shown_page() else {
             return;
@@ -625,19 +770,37 @@ impl Ui {
         }
         let (px, py) = ((x - left) / scale, (y - top) / scale);
         let (w, h) = page.size();
-        let at = self.state.borrow().stamp.fit(w, h);
-        let (stamp_w, stamp_h) = (STAMP_WIDTH * at.size, STAMP_HEIGHT * at.size);
-        let (dx, dy) = (px - at.x, py - at.y);
         let reach = CORNER_REACH / scale;
-        self.drag.set(Some(
+        let grab = |at: &Placement| {
+            let at = at.fit(w, h);
+            let (stamp_w, stamp_h) = (STAMP_WIDTH * at.size, STAMP_HEIGHT * at.size);
+            let (dx, dy) = (px - at.x, py - at.y);
             if (dx - stamp_w).abs() <= reach && (dy - stamp_h).abs() <= reach {
-                Drag::Resize
+                Some(Drag::Resize)
             } else if (0.0..=stamp_w).contains(&dx) && (0.0..=stamp_h).contains(&dy) {
-                Drag::Move(dx, dy)
+                Some(Drag::Move(dx, dy))
             } else {
-                Drag::Move(0.0, 0.0)
-            },
-        ));
+                None
+            }
+        };
+        // The current stamp first, as it is drawn on top.
+        let (current, found) = {
+            let state = self.state.borrow();
+            let shown = state.stamps[state.current];
+            let found = grab(&shown).map(|drag| (state.current, drag)).or_else(|| {
+                let on_page = state.stamps.iter().enumerate();
+                on_page
+                    .filter(|(_, at)| at.page == shown.page)
+                    .find_map(|(i, at)| Some((i, grab(at)?)))
+            });
+            (state.current, found)
+        };
+        let (index, drag) = found.unwrap_or((current, Drag::Move(0.0, 0.0)));
+        if index != current {
+            self.select_stamp(index);
+            self.show_stamps();
+        }
+        self.drag.set(Some(drag));
         self.drag_stamp(x, y);
     }
 
@@ -648,7 +811,7 @@ impl Ui {
         };
         let (px, py) = ((x - left) / scale, (y - top) / scale);
         let (w, h) = page.size();
-        let at = self.state.borrow().stamp.fit(w, h);
+        let at = self.state.borrow_mut().stamp().fit(w, h);
         match drag {
             Drag::Move(dx, dy) => {
                 let to = Placement {
@@ -656,7 +819,7 @@ impl Ui {
                     y: py - dy,
                     ..at
                 };
-                self.state.borrow_mut().stamp = to.fit(w, h);
+                *self.state.borrow_mut().stamp() = to.fit(w, h);
                 self.preview.queue_draw();
             }
             Drag::Resize => {
@@ -689,53 +852,74 @@ impl Ui {
         cr.restore()?;
         if self.signs_pdf() {
             let state = self.state.borrow();
-            let at = state.stamp.fit(w, h);
-            cr.translate(at.x, at.y);
-            cr.scale(at.size, at.size);
-            cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
-            cr.set_source_rgba(0.1, 0.4, 0.9, 0.12);
-            cr.fill_preserve()?;
-            cr.set_source_rgb(0.1, 0.4, 0.9);
-            cr.set_line_width(1.0);
-            cr.stroke()?;
-            let handle = CORNER_HANDLE / (scale * at.size);
-            cr.rectangle(
-                STAMP_WIDTH - handle / 2.0,
-                STAMP_HEIGHT - handle / 2.0,
-                handle,
-                handle,
-            );
-            cr.fill()?;
-            cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
-            cr.clip();
-            cr.set_font_size(10.0);
-            let name = state
-                .selected
-                .as_ref()
-                .map_or("Your name".into(), Identity::name);
-            let now = glib::DateTime::now_local().and_then(|now| {
-                pades::stamp_lines(&name, &now).map_err(|_| glib::bool_error!("no time"))
-            });
-            for (line, up) in now.iter().flatten().zip([35.0, 21.0, 8.0]) {
-                cr.move_to(6.0, STAMP_HEIGHT - up);
-                cr.show_text(line)?;
+            let shown = state.stamps[state.current];
+            let others = state.stamps.iter().enumerate();
+            for (_, at) in others.filter(|(i, at)| *i != state.current && at.page == shown.page) {
+                self.draw_stamp(cr, &state, at.fit(w, h), None)?;
             }
+            let handle = CORNER_HANDLE / scale;
+            self.draw_stamp(cr, &state, shown.fit(w, h), Some(handle))?;
         }
         Ok(())
+    }
+
+    /// Draws a stamp, with a square of size `handle` on its corner if it is the current one.
+    fn draw_stamp(
+        &self,
+        cr: &gtk::cairo::Context,
+        state: &State,
+        at: Placement,
+        handle: Option<f64>,
+    ) -> std::result::Result<(), gtk::cairo::Error> {
+        cr.save()?;
+        cr.translate(at.x, at.y);
+        cr.scale(at.size, at.size);
+        cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
+        cr.set_source_rgba(0.1, 0.4, 0.9, 0.12);
+        cr.fill_preserve()?;
+        if handle.is_some() {
+            cr.set_source_rgb(0.1, 0.4, 0.9);
+        } else {
+            cr.set_source_rgb(0.4, 0.5, 0.6);
+        }
+        cr.set_line_width(1.0);
+        cr.stroke()?;
+        if let Some(handle) = handle {
+            let side = handle / at.size;
+            cr.rectangle(
+                STAMP_WIDTH - side / 2.0,
+                STAMP_HEIGHT - side / 2.0,
+                side,
+                side,
+            );
+            cr.fill()?;
+        }
+        cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
+        cr.clip();
+        cr.set_font_size(10.0);
+        let name = state
+            .selected
+            .as_ref()
+            .map_or("Your name".into(), Identity::name);
+        let now = glib::DateTime::now_local().and_then(|now| {
+            pades::stamp_lines(&name, &now).map_err(|_| glib::bool_error!("no time"))
+        });
+        for (line, up) in now.iter().flatten().zip([35.0, 21.0, 8.0]) {
+            cr.move_to(6.0, STAMP_HEIGHT - up);
+            cr.show_text(line)?;
+        }
+        cr.restore()
     }
 
     async fn sign(self: Rc<Self>) -> Result<()> {
         let pades = self.signs_pdf();
         let pin = self.pin.text();
-        let (source, data, at, identity) = {
+        let (source, data, stamps, identity) = {
             let state = self.state.borrow();
             let (file, data) = state.file.clone().ok_or("Open a document first")?;
-            let at = Placement {
-                page: self.page.value() as u32,
-                ..state.stamp
-            };
+            let stamps = state.stamps.clone();
             let identity = state.selected.clone().ok_or("Choose who signs first")?;
-            (file, data, at, identity)
+            (file, data, stamps, identity)
         };
 
         let original = name(&source);
@@ -761,7 +945,7 @@ impl Ui {
         let signed = gio::spawn_blocking(move || {
             let sign = |signer: &Signer| {
                 if pades {
-                    pades::sign(&data, signer, at, &glib::DateTime::now_local()?)
+                    pades::sign_all(&data, signer, &stamps, &glib::DateTime::now_local()?)
                 } else {
                     signer.sign_enveloped(&data)
                 }

@@ -150,6 +150,17 @@ fn pades_keeps_original_bytes_and_earlier_signatures() {
 }
 
 #[test]
+fn signs_once_per_stamp() {
+    let stamps = [100.0, 200.0, 300.0].map(|y| Placement {
+        y,
+        ..Default::default()
+    });
+    let when = DateTime::now_local().unwrap();
+    let signed = pades::sign_all(&pdf(0), &signer(2048, 1, 10), &stamps, &when).unwrap();
+    assert_eq!(verify_pdf(&signed), [true; 3]);
+}
+
+#[test]
 fn stamp_stays_on_the_page() {
     let fit = |x, y, size| {
         let at = Placement {
@@ -276,12 +287,12 @@ fn signs_with_token() {
         );
         Ok((
             token.sign_enveloped(b"hi")?,
-            sign_pdf(&pdf(0), token, 100.0),
+            sign_pdf(&sign_pdf(&pdf(0), token, 100.0), token, 200.0),
         ))
     })
     .unwrap();
     assert_eq!(verify(&p7m, None).unwrap(), b"hi");
-    assert_eq!(verify_pdf(&pdf), [true]);
+    assert_eq!(verify_pdf(&pdf), [true, true]);
 }
 
 #[test]
