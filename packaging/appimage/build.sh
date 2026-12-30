@@ -16,10 +16,12 @@ apt-get install -y -qq --no-install-recommends file libgtk-4-dev libadwaita-1-de
 cargo build --release --locked
 
 app=$work/AppDir
-mkdir -p "$app/usr/lib/ossl-modules" "$app/usr/share/glib-2.0/schemas" "$app/usr/share/icons"
+mkdir -p "$app/usr/lib/ossl-modules" "$app/usr/share/mime" "$app/usr/share/glib-2.0/schemas" "$app/usr/share/icons"
 cp $lib/ossl-modules/pkcs11.so "$app/usr/lib/ossl-modules/"
 cp /usr/share/glib-2.0/schemas/gschemas.compiled "$app/usr/share/glib-2.0/schemas/"
 cp -r /usr/share/icons/Adwaita "$app/usr/share/icons/"
+# Tells images apart: without it, or the system's own, no SVG icon loads.
+cp /usr/share/mime/mime.cache "$app/usr/share/mime/"
 # No directory in the cache: the loader is then found next to the other bundled libraries.
 svg=$(find $lib/gdk-pixbuf-2.0 -name 'libpixbufloader*svg.so')
 $lib/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders "$svg" | sed "s|$(dirname "$svg")/||" > "$app/usr/lib/loaders.cache"
