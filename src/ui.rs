@@ -1,6 +1,7 @@
 use crate::{
     bit4id,
     pades::{self, Placement, STAMP_HEIGHT, STAMP_WIDTH},
+    reader,
     settings::{self, Question},
     shortcut,
     signer::{Result, Signer, check_certificate, common_name},
@@ -55,6 +56,8 @@ struct State {
     /// Goes in every stamp.
     image: Option<Pixbuf>,
     identities: Vec<Identity>,
+    /// A card is inserted but does not answer.
+    silent_card: bool,
     selected: Option<Identity>,
 }
 
@@ -67,6 +70,7 @@ impl Default for State {
             current: 0,
             image: Pixbuf::from_file(settings::stamp_image()).ok(),
             identities: vec![],
+            silent_card: false,
             selected: None,
         }
     }
@@ -645,14 +649,20 @@ impl Ui {
 
     /// Replaces the cards in the list with those inserted now.
     async fn find_cards(self: &Rc<Self>) {
-        let found = gio::spawn_blocking(|| token::identities(&token::drivers())).await;
-        let cards = found.unwrap_or_default().into_iter().map(Identity::Card);
+        let found = gio::spawn_blocking(|| {
+            let cards = token::identities(&token::drivers());
+            let silent = cards.is_empty() && reader::has_silent_card();
+            (cards, silent)
+        });
+        let (cards, silent) = found.await.unwrap_or_default();
+        let cards = cards.into_iter().map(Identity::Card);
         {
             let mut state = self.state.borrow_mut();
             let had_card = state.identities.iter().any(Identity::is_card);
-            if cards.len() == 0 && !had_card {
+            if cards.len() == 0 && !had_card && silent == state.silent_card {
                 return;
             }
+            state.silent_card = silent;
             let files = state.identities.drain(..).filter(|i| !i.is_card());
             let all: Vec<_> = cards.chain(files).collect();
             state.selected = state
@@ -723,13 +733,25 @@ impl Ui {
         }
         let state = self.state.borrow();
         if state.identities.is_empty() {
+            let (title, subtitle) = if state.silent_card {
+                (
+                    tr("The card is not responding"),
+                    tr("Check which way round it is, or try another reader."),
+                )
+            } else if token::drivers().is_empty() {
+                (
+                    tr("Insert your card or USB token"),
+                    tr("Your card maker's software is not installed on this computer yet."),
+                )
+            } else {
+                (
+                    tr("Insert your card or USB token"),
+                    tr("Your name appears here when it is found."),
+                )
+            };
             let row = adw::ActionRow::builder()
-                .title(tr("Insert your card or USB token"))
-                .subtitle(if token::drivers().is_empty() {
-                    tr("Your card maker's software is not installed on this computer yet.")
-                } else {
-                    tr("Your name appears here when it is found.")
-                })
+                .title(title)
+                .subtitle(subtitle)
                 .build();
             row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
             self.identities.append(&row);

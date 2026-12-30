@@ -1,5 +1,6 @@
 mod bit4id;
 mod pades;
+mod reader;
 mod settings;
 mod shortcut;
 mod signer;

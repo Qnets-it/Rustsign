@@ -1,7 +1,7 @@
 use crate::{
     bit4id,
     pades::{self, Placement},
-    shortcut,
+    reader, shortcut,
     signer::{Signer, common_name},
     token, translate,
 };
@@ -11,7 +11,7 @@ use openssl::{
     asn1::Asn1Time, bn::BigNum, cms::CMSOptions, cms::CmsContentInfo, hash::MessageDigest,
     nid::Nid, pkcs12::Pkcs12, pkey::PKey, rsa::Rsa, x509::extension::KeyUsage, x509::*,
 };
-use std::{fs, path::Path, process::Command};
+use std::{ffi::CString, fs, path::Path, process::Command};
 
 const NAME: &str = "Nicolò (Test) Rossi";
 
@@ -326,6 +326,38 @@ fn finds_drivers_makers_first() {
 }
 
 /// GLib reads the entry the way desktops do.
+/// With a stand-in for the system's library: two readers, the second with the given state.
+#[test]
+fn notices_a_silent_card() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-reader-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("pcsc.c");
+    fs::write(
+        &source,
+        r#"#include <string.h>
+        struct state { const char *reader; void *data; unsigned long current, event, size; unsigned char atr[33]; };
+        long SCardEstablishContext(unsigned long s, void *a, void *b, long *c) { *c = 7; return s != 2; }
+        long SCardListReaders(long c, char *g, char *names, unsigned long *size) {
+            memcpy(names, "One\0Two 00\0", 12); *size = 12; return c != 7; }
+        long SCardGetStatusChange(long c, unsigned long t, struct state *s, unsigned long n) {
+            s->event = strcmp(s->reader, "Two 00") ? 0x12 : STATE; return c != 7 || n != 1; }
+        long SCardReleaseContext(long c) { return 0; }"#,
+    )
+    .unwrap();
+    for (state, silent) in [("0x222", true), ("0x22", false)] {
+        let library = dir.join(format!("{state}.so"));
+        let built = Command::new("cc")
+            .args(["-shared", "-fPIC", &format!("-DSTATE={state}"), "-o"])
+            .args([&library, &source])
+            .status();
+        assert!(built.unwrap().success());
+        let library = CString::new(library.to_str().unwrap()).unwrap();
+        assert_eq!(reader::has_silent_card_in(&library), silent);
+    }
+    assert!(!reader::has_silent_card_in(c"no-such-library.so"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn shortcut_starts_the_appimage() {
     let dir = std::env::temp_dir().join(format!("opentruesign-shortcut-{}", std::process::id()));

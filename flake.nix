@@ -59,6 +59,8 @@
             # test tools: independent validators and a software smart card
             poppler-utils qpdf softhsm (openscBit4id pkgs)
           ];
+          # libpcsclite is opened by name at run time
+          NIX_LDFLAGS = "-rpath ${pkgs.lib.getLib pkgs.pcsclite}/lib";
           OPENSSL_MODULES = "${pkgs.pkcs11-provider}/lib/ossl-modules";
           OPENTRUESIGN_DRIVERS = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isx86_64
             "${bit4id pkgs}/lib/bit4id/libbit4xpki.so:" + "${openscBit4id pkgs}/lib/opensc-pkcs11.so";

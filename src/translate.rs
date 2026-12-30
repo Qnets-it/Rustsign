@@ -127,6 +127,16 @@ pub const TEXTS: &[[&str; 3]] = &[
         "Il tuo nome appare qui quando viene trovata.",
         "Ihr Name erscheint hier, sobald sie erkannt wird.",
     ],
+    [
+        "The card is not responding",
+        "La carta non risponde",
+        "Die Karte antwortet nicht",
+    ],
+    [
+        "Check which way round it is, or try another reader.",
+        "Controlla il verso in cui è inserita o prova un altro lettore.",
+        "Prüfen Sie, ob sie richtig herum steckt, oder versuchen Sie ein anderes Lesegerät.",
+    ],
     ["Issued by {}", "Rilasciato da {}", "Ausgestellt von {}"],
     ["Valid until {}", "Valido fino al {}", "Gültig bis {}"],
     ["%-d %B %Y", "%-d %B %Y", "%-d. %B %Y"],
