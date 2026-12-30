@@ -83,6 +83,7 @@ fn sign_pdf(pdf: &[u8], signer: &Signer, y: f64) -> Vec<u8> {
         page: 1,
         x: 20.0,
         y,
+        ..Default::default()
     };
     pades::sign(pdf, signer, at, &DateTime::now_local().unwrap()).unwrap()
 }
@@ -146,6 +147,41 @@ fn pades_keeps_original_bytes_and_earlier_signatures() {
     assert_eq!(verify_pdf(&twice), [true, true]);
     twice[20] ^= 1;
     assert_eq!(verify_pdf(&twice), [false, false]);
+}
+
+#[test]
+fn stamp_stays_on_the_page() {
+    let fit = |x, y, size| {
+        let at = Placement {
+            page: 1,
+            x,
+            y,
+            size,
+        }
+        .fit(500.0, 400.0);
+        (at.x, at.y, at.size)
+    };
+    assert_eq!(fit(10.0, 20.0, 1.0), (10.0, 20.0, 1.0));
+    assert_eq!(fit(900.0, 900.0, 2.0), (100.0, 300.0, 2.0));
+    assert_eq!(fit(-5.0, -5.0, 9.0), (0.0, 0.0, 2.5));
+}
+
+#[test]
+fn stamp_size_reaches_the_pdf() {
+    for (rotate, expected) in [(0, [300.0, 75.0]), (90, [75.0, 300.0])] {
+        let at = Placement {
+            size: 1.5,
+            ..Default::default()
+        };
+        let when = DateTime::now_local().unwrap();
+        let signed = pades::sign(&pdf(rotate), &signer(2048, 1, 10), at, &when).unwrap();
+        let doc = Document::load_mem(&signed).unwrap();
+        let mut fields = doc.objects.values().filter_map(|o| o.as_dict().ok());
+        let field = fields.find(|d| d.has(b"Rect")).unwrap();
+        let rect = field.get(b"Rect").unwrap().as_array().unwrap();
+        let r: Vec<f32> = rect.iter().map(|v| v.as_float().unwrap()).collect();
+        assert_eq!([r[2] - r[0], r[3] - r[1]], expected);
+    }
 }
 
 #[test]

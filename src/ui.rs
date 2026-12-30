@@ -12,6 +12,10 @@ use std::{
     time::Duration,
 };
 
+/// Sizes on screen, in pixels, of the square that resizes the stamp and of the area that grabs it.
+const CORNER_HANDLE: f64 = 9.0;
+const CORNER_REACH: f64 = 12.0;
+
 /// Who can sign: a certificate on a card, or an already unlocked certificate file.
 #[derive(Clone)]
 enum Identity {
@@ -41,10 +45,18 @@ struct State {
     /// The bytes read when the file was opened, so what is previewed is what gets signed.
     file: Option<(gio::File, glib::Bytes)>,
     pdf: Option<poppler::Document>,
-    /// Top-left corner of the stamp in page points.
-    stamp: (f64, f64),
+    /// Its page is the one shown.
+    stamp: Placement,
     identities: Vec<Identity>,
     selected: Option<Identity>,
+}
+
+/// What dragging on the page does.
+#[derive(Clone, Copy)]
+enum Drag {
+    /// The stamp follows, held at this distance from its corner.
+    Move(f64, f64),
+    Resize,
 }
 
 struct Ui {
@@ -58,6 +70,9 @@ struct Ui {
     side: gtk::Box,
     format: adw::ComboRow,
     page: adw::SpinRow,
+    /// In percent.
+    size: adw::SpinRow,
+    drag: Cell<Option<Drag>>,
     identities: gtk::ListBox,
     pin: adw::PasswordEntryRow,
     pin_list: gtk::ListBox,
@@ -95,6 +110,8 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
             .model(&gtk::StringList::new(&["PDF", "P7M file"]))
             .build(),
         page: adw::SpinRow::with_range(1.0, 1.0, 1.0),
+        size: adw::SpinRow::with_range(50.0, 300.0, 10.0),
+        drag: Cell::default(),
         identities: boxed_list(),
         pin_list: boxed_list(),
         pin,
@@ -110,6 +127,8 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .update_property(&[gtk::accessible::Property::Label("Page preview")]);
     ui.preview.set_cursor_from_name(Some("pointer"));
     ui.page.set_title("Page");
+    ui.size.set_title("Size (%)");
+    ui.size.set_value(100.0);
     ui.pin_list.append(&ui.pin);
 
     let open = gtk::Button::with_label("Open…");
@@ -136,18 +155,16 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .build();
     let who = adw::PreferencesGroup::builder().title("Signing as").build();
     who.add(&ui.identities);
-    let look = adw::PreferencesGroup::builder()
-        .title("Signature")
-        .description("Click the page to move the signature.")
-        .build();
+    let look = adw::PreferencesGroup::builder().title("Signature").build();
     look.add(&ui.format);
     look.add(&ui.page);
+    look.add(&ui.size);
     // The hint is about the visible signature, which only a signed PDF has.
     ui.page
         .bind_property("sensitive", &look, "description")
         .transform_to(|_, on: bool| {
             Some(if on {
-                "Click the page to move the signature."
+                "Drag the signature to move it, or its corner to resize it."
             } else {
                 ""
             })
@@ -250,6 +267,14 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         ui,
         move |_| ui.preview.queue_draw()
     ));
+    ui.size.connect_value_notify(glib::clone!(
+        #[weak]
+        ui,
+        move |size| {
+            ui.state.borrow_mut().stamp.size = size.value() / 100.0;
+            ui.preview.queue_draw();
+        }
+    ));
     ui.format.connect_selected_notify(glib::clone!(
         #[weak]
         ui,
@@ -262,19 +287,22 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
             let _ = ui.draw(cr); // cairo keeps its own error state, nothing to recover
         }
     ));
-    let click = gtk::GestureClick::new();
-    click.connect_pressed(glib::clone!(
+    let drag = gtk::GestureDrag::new();
+    drag.connect_drag_begin(glib::clone!(
         #[weak]
         ui,
-        move |_, _, x, y| {
-            let Some((_, scale, left, top)) = ui.shown_page() else {
-                return;
-            };
-            ui.state.borrow_mut().stamp = ((x - left) / scale, (y - top) / scale);
-            ui.preview.queue_draw();
+        move |_, x, y| ui.grab_stamp(x, y)
+    ));
+    drag.connect_drag_update(glib::clone!(
+        #[weak]
+        ui,
+        move |drag, dx, dy| {
+            if let Some((x, y)) = drag.start_point() {
+                ui.drag_stamp(x + dx, y + dy);
+            }
         }
     ));
-    ui.preview.add_controller(click);
+    ui.preview.add_controller(drag);
 
     ui.show_identities();
     ui.refresh();
@@ -400,7 +428,8 @@ impl Ui {
             .and_then(|d| d.page(pages - 1))
             .map_or(0.0, |p| p.size().1);
         let mut state = self.state.borrow_mut();
-        state.stamp = (36.0, height - STAMP_HEIGHT - 36.0);
+        state.stamp.x = 36.0;
+        state.stamp.y = height - STAMP_HEIGHT * state.stamp.size - 36.0;
         state.pdf = pdf;
         state.file = Some((file, bytes));
         Ok(())
@@ -550,7 +579,9 @@ impl Ui {
         let is_pdf = state.pdf.is_some();
         let card = state.selected.as_ref().is_some_and(Identity::is_card);
         self.format.set_sensitive(is_pdf);
-        self.page.set_sensitive(is_pdf && self.signs_pdf());
+        for row in [&self.page, &self.size] {
+            row.set_sensitive(is_pdf && self.signs_pdf());
+        }
         self.pin_list.set_visible(card);
         self.sign_label.set_text(&match &state.selected {
             Some(identity) => format!("Sign as {}", identity.name()),
@@ -583,6 +614,60 @@ impl Ui {
         ))
     }
 
+    /// Starts a drag: on the stamp's corner to resize it, elsewhere to move it there.
+    fn grab_stamp(&self, x: f64, y: f64) {
+        self.drag.set(None);
+        let Some((page, scale, left, top)) = self.shown_page() else {
+            return;
+        };
+        if !self.signs_pdf() {
+            return;
+        }
+        let (px, py) = ((x - left) / scale, (y - top) / scale);
+        let (w, h) = page.size();
+        let at = self.state.borrow().stamp.fit(w, h);
+        let (stamp_w, stamp_h) = (STAMP_WIDTH * at.size, STAMP_HEIGHT * at.size);
+        let (dx, dy) = (px - at.x, py - at.y);
+        let reach = CORNER_REACH / scale;
+        self.drag.set(Some(
+            if (dx - stamp_w).abs() <= reach && (dy - stamp_h).abs() <= reach {
+                Drag::Resize
+            } else if (0.0..=stamp_w).contains(&dx) && (0.0..=stamp_h).contains(&dy) {
+                Drag::Move(dx, dy)
+            } else {
+                Drag::Move(0.0, 0.0)
+            },
+        ));
+        self.drag_stamp(x, y);
+    }
+
+    fn drag_stamp(&self, x: f64, y: f64) {
+        let (Some(drag), Some((page, scale, left, top))) = (self.drag.get(), self.shown_page())
+        else {
+            return;
+        };
+        let (px, py) = ((x - left) / scale, (y - top) / scale);
+        let (w, h) = page.size();
+        let at = self.state.borrow().stamp.fit(w, h);
+        match drag {
+            Drag::Move(dx, dy) => {
+                let to = Placement {
+                    x: px - dx,
+                    y: py - dy,
+                    ..at
+                };
+                self.state.borrow_mut().stamp = to.fit(w, h);
+                self.preview.queue_draw();
+            }
+            Drag::Resize => {
+                let size = ((px - at.x) / STAMP_WIDTH).max((py - at.y) / STAMP_HEIGHT);
+                // The other corner stays where it is.
+                let room = ((w - at.x) / STAMP_WIDTH).min((h - at.y) / STAMP_HEIGHT);
+                self.size.set_value(size.min(room) * 100.0); // redraws
+            }
+        }
+    }
+
     fn draw(&self, cr: &gtk::cairo::Context) -> std::result::Result<(), gtk::cairo::Error> {
         let Some((page, scale, left, top)) = self.shown_page() else {
             return Ok(());
@@ -604,17 +689,24 @@ impl Ui {
         cr.restore()?;
         if self.signs_pdf() {
             let state = self.state.borrow();
-            let (x, y) = state.stamp;
-            // Same clamping as pades::stamp_rect.
-            let x = x.min(w - STAMP_WIDTH).max(0.0);
-            let y = y.min(h - STAMP_HEIGHT).max(0.0);
-            cr.rectangle(x, y, STAMP_WIDTH, STAMP_HEIGHT);
+            let at = state.stamp.fit(w, h);
+            cr.translate(at.x, at.y);
+            cr.scale(at.size, at.size);
+            cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
             cr.set_source_rgba(0.1, 0.4, 0.9, 0.12);
             cr.fill_preserve()?;
             cr.set_source_rgb(0.1, 0.4, 0.9);
             cr.set_line_width(1.0);
             cr.stroke()?;
-            cr.rectangle(x, y, STAMP_WIDTH, STAMP_HEIGHT);
+            let handle = CORNER_HANDLE / (scale * at.size);
+            cr.rectangle(
+                STAMP_WIDTH - handle / 2.0,
+                STAMP_HEIGHT - handle / 2.0,
+                handle,
+                handle,
+            );
+            cr.fill()?;
+            cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
             cr.clip();
             cr.set_font_size(10.0);
             let name = state
@@ -625,7 +717,7 @@ impl Ui {
                 pades::stamp_lines(&name, &now).map_err(|_| glib::bool_error!("no time"))
             });
             for (line, up) in now.iter().flatten().zip([35.0, 21.0, 8.0]) {
-                cr.move_to(x + 6.0, y + STAMP_HEIGHT - up);
+                cr.move_to(6.0, STAMP_HEIGHT - up);
                 cr.show_text(line)?;
             }
         }
@@ -640,8 +732,7 @@ impl Ui {
             let (file, data) = state.file.clone().ok_or("Open a document first")?;
             let at = Placement {
                 page: self.page.value() as u32,
-                x: state.stamp.0,
-                y: state.stamp.1,
+                ..state.stamp
             };
             let identity = state.selected.clone().ok_or("Choose who signs first")?;
             (file, data, at, identity)

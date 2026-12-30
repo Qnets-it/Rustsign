@@ -13,11 +13,39 @@ const SIGNATURE_BYTES: usize = 16384;
 const RANGE_PLACEHOLDER: i64 = 9_999_999_999;
 
 /// Top-left corner of the stamp, in points from the top-left of the page as displayed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub page: u32, // from 1
     pub x: f64,
     pub y: f64,
+    pub size: f64, // 1 is STAMP_WIDTH x STAMP_HEIGHT
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            page: 1,
+            x: 0.0,
+            y: 0.0,
+            size: 1.0,
+        }
+    }
+}
+
+impl Placement {
+    /// Moved, and shrunk if it must be, to lie inside a page of this size.
+    pub fn fit(self, page_width: f64, page_height: f64) -> Self {
+        let size = self
+            .size
+            .min(page_width / STAMP_WIDTH)
+            .min(page_height / STAMP_HEIGHT);
+        Self {
+            page: self.page,
+            x: self.x.min(page_width - STAMP_WIDTH * size).max(0.0),
+            y: self.y.min(page_height - STAMP_HEIGHT * size).max(0.0),
+            size,
+        }
+    }
 }
 
 pub fn stamp_lines(name: &str, when: &DateTime) -> Result<[String; 3]> {
@@ -199,15 +227,17 @@ fn stamp_rect(doc: &Document, page: ObjectId, at: Placement) -> Result<([f32; 4]
         .unwrap_or(0)
         .rem_euclid(360);
     let (shown_w, shown_h) = if rotation % 180 == 0 { (w, h) } else { (h, w) };
-    let x = at.x.min(shown_w - STAMP_WIDTH).max(0.0);
-    let y = at.y.min(shown_h - STAMP_HEIGHT).max(0.0);
+    let Placement { x, y, size, .. } = at.fit(shown_w, shown_h);
     let to_page = |x: f64, y: f64| match rotation {
         90 => (y, x),
         180 => (w - x, y),
         270 => (w - y, h - x),
         _ => (x, h - y),
     };
-    let (a, b) = (to_page(x, y), to_page(x + STAMP_WIDTH, y + STAMP_HEIGHT));
+    let (a, b) = (
+        to_page(x, y),
+        to_page(x + STAMP_WIDTH * size, y + STAMP_HEIGHT * size),
+    );
     let rect = [
         left + a.0.min(b.0),
         bottom + a.1.min(b.1),
