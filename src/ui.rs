@@ -128,7 +128,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
             .application(app)
             .title("OpenTrueSign")
             .default_width(1040)
-            .default_height(760)
+            .default_height(840)
             .build(),
         title: adw::WindowTitle::new("OpenTrueSign", ""),
         toasts: adw::ToastOverlay::new(),
@@ -799,13 +799,20 @@ impl Ui {
         }
     }
 
-    /// Adds a stamp above the current one, or below it at the top of the page.
+    /// Adds a stamp in the first free place above the current one, or else below it.
     fn add_stamp(self: &Rc<Self>) {
         {
             let mut state = self.state.borrow_mut();
             let mut at = *state.stamp();
             let step = STAMP_HEIGHT * at.size + 12.0;
-            at.y += if at.y >= step { -step } else { step };
+            let above = (1..50).map(|n| at.y - step * f64::from(n));
+            let below = (1..50).map(|n| at.y + step * f64::from(n));
+            let mut places = above.take_while(|y| *y >= 0.0).chain(below);
+            let free = |y: &f64| {
+                let mut others = state.stamps.iter();
+                !others.any(|other| other.page == at.page && (other.y - y).abs() < step / 2.0)
+            };
+            at.y = places.find(free).unwrap_or(at.y);
             state.stamps.push(at);
             state.current = state.stamps.len() - 1;
         }
