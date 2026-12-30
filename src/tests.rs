@@ -1,5 +1,6 @@
 use crate::{
     pades::{self, Placement},
+    shortcut,
     signer::{Signer, common_name},
     token,
 };
@@ -320,6 +321,31 @@ fn finds_drivers_makers_first() {
         fs::write(file, "").unwrap();
     }
     assert_eq!(token::find_drivers(&[&dir, &dir]), [maker, opensc]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// GLib reads the entry the way desktops do.
+#[test]
+fn shortcut_starts_the_appimage() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-shortcut-{}", std::process::id()));
+    let app = Path::new(r#"/home/a b/100% "$HOME" `x` \y/Open.AppImage"#);
+    shortcut::install_in(&dir, app).unwrap();
+    let entry = gtk4::glib::KeyFile::new();
+    let path = dir.join("applications/network.qnets.OpenTrueSign.desktop");
+    entry
+        .load_from_file(path, gtk4::glib::KeyFileFlags::NONE)
+        .unwrap();
+    let exec = entry.string("Desktop Entry", "Exec").unwrap();
+    let args = gtk4::glib::shell_parse_argv(exec.as_str()).unwrap();
+    assert_eq!(
+        args[0].to_str().unwrap().replace("%%", "%"),
+        app.to_str().unwrap()
+    );
+    assert_eq!(args[1], "%f");
+    assert!(
+        dir.join("icons/hicolor/scalable/apps/network.qnets.OpenTrueSign.svg")
+            .exists()
+    );
     fs::remove_dir_all(dir).unwrap();
 }
 

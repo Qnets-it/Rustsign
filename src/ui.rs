@@ -1,6 +1,7 @@
 use crate::{
     pades::{self, Placement, STAMP_HEIGHT, STAMP_WIDTH},
-    settings,
+    settings::{self, Question},
+    shortcut,
     signer::{Result, Signer, check_certificate, common_name},
     token,
 };
@@ -386,6 +387,9 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         run(&ui, async move |ui| ui.load(file).await);
     }
     watch_for_card(&ui);
+    if app.windows().len() == 1 {
+        glib::spawn_future_local(first_questions(ui.clone()));
+    }
     // The signal handlers hold weak references, the window keeps the state alive.
     let keep = RefCell::new(Some(ui.clone()));
     ui.window.connect_destroy(move |_| {
@@ -406,6 +410,52 @@ fn watch_for_card(ui: &Rc<Ui>) {
             glib::timeout_future(Duration::from_secs(3)).await;
         }
     });
+}
+
+/// Offers what makes the app easier to use, until each has been answered once.
+async fn first_questions(ui: Rc<Ui>) {
+    if let Err(e) = offer_shortcut(&ui).await {
+        ui.show_error(&e.to_string());
+    }
+}
+
+/// Asks a question once. Closing it without an answer asks again next time.
+async fn ask(ui: &Ui, question: Question, title: &str, text: &str, yes: &str) -> Result<bool> {
+    let dialog = adw::AlertDialog::new(Some(title), Some(text));
+    dialog.add_responses(&[("no", "No thanks"), ("yes", yes)]);
+    dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("yes"));
+    let answer = dialog.choose_future(Some(&ui.window)).await;
+    if answer == "no" {
+        settings::remember(question, false)?;
+    }
+    Ok(answer == "yes")
+}
+
+async fn offer_shortcut(ui: &Ui) -> Result<()> {
+    let Some(appimage) = shortcut::appimage() else {
+        return Ok(());
+    };
+    match settings::answer(Question::Shortcut) {
+        // The AppImage may have moved, or be a newer one with another name.
+        Some(true) if shortcut::is_installed() => shortcut::install(&appimage),
+        Some(_) => Ok(()),
+        None => {
+            let yes = ask(
+                ui,
+                Question::Shortcut,
+                "Add to your applications?",
+                "OpenTrueSign will appear in the applications menu, and as a choice for opening PDFs.",
+                "Add",
+            )
+            .await?;
+            if yes {
+                shortcut::install(&appimage)?;
+                settings::remember(Question::Shortcut, true)?;
+            }
+            Ok(())
+        }
+    }
 }
 
 fn boxed_list() -> gtk::ListBox {
@@ -443,9 +493,7 @@ fn run(ui: &Rc<Ui>, action: impl AsyncFnOnce(Rc<Ui>) -> Result<()> + 'static) {
         ui.busy.set(false);
         ui.refresh();
         if let Err(e) = result {
-            let dialog = adw::AlertDialog::new(Some("That did not work"), Some(&e.to_string()));
-            dialog.add_response("close", "Close");
-            dialog.present(Some(&ui.window));
+            ui.show_error(&e.to_string());
         }
     });
 }
@@ -502,6 +550,12 @@ fn pdf_image(pixbuf: &Pixbuf) -> pades::Image {
 }
 
 impl Ui {
+    fn show_error(&self, message: &str) {
+        let dialog = adw::AlertDialog::new(Some("That did not work"), Some(message));
+        dialog.add_response("close", "Close");
+        dialog.present(Some(&self.window));
+    }
+
     async fn load(self: Rc<Self>, file: gio::File) -> Result<()> {
         let bytes = file.load_bytes_future().await?.0;
         let pdf = poppler::Document::from_bytes(&bytes, None).ok();
