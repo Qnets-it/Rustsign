@@ -19,6 +19,7 @@
 - 📑 **Several signatures at once**, on any pages, with the PIN typed once
 - 🖼️ **Your own image** in the stamp, such as a logo or a handwritten signature
 - 📎 **Signs any file**, not only PDFs
+- 🌍 **In your language**: English, Italian or German, like your system
 - 🔑 **No card?** Use a `.p12` certificate file
 
 | Format | Works on | You get |
@@ -90,6 +91,10 @@ This also checks the signatures with poppler, qpdf and openssl, and signs with a
 | a tag like `v1.2.3` | an AppImage as a release |
 
 Both are built by [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml).
+
+### Translate
+
+The texts are in [`src/translate.rs`](src/translate.rs), one column per language.
 
 ## License
 

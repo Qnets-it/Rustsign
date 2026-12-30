@@ -3,7 +3,7 @@ use crate::{
     pades::{self, Placement},
     shortcut,
     signer::{Signer, common_name},
-    token,
+    token, translate,
 };
 use gtk4::glib::DateTime;
 use lopdf::{Document, Object, Stream, dictionary};
@@ -364,6 +364,45 @@ fn downloads_the_bit4id_driver() {
     // It loads, and finds no card here or a real one.
     token::identities(&[driver]);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_text_is_translated() {
+    let sources = [
+        include_str!("bit4id.rs"),
+        include_str!("pades.rs"),
+        include_str!("shortcut.rs"),
+        include_str!("signer.rs"),
+        include_str!("token.rs"),
+        include_str!("ui.rs"),
+    ]
+    .concat()
+    .replace("push_str(", "");
+    let calls = sources
+        .split("tr(")
+        .chain(sources.split("tr_with("))
+        .skip(1);
+    let used: Vec<&str> = calls
+        .filter_map(|after| after.trim_start().strip_prefix('"')?.split('"').next())
+        .collect();
+    assert!(used.len() > 80);
+    for text in used {
+        let row = translate::TEXTS.iter().find(|row| row[0] == text);
+        let row = row.unwrap_or_else(|| panic!("no translation of {text:?}"));
+        for translated in row {
+            let holes = translated.matches("{}").count();
+            assert_eq!(holes, text.matches("{}").count(), "{translated}");
+        }
+    }
+}
+
+#[test]
+fn speaks_the_first_known_language() {
+    assert_eq!(translate::column(["it_IT.UTF-8", "it", "C"]), Some(1));
+    assert_eq!(translate::column(["fr_FR", "de_AT", "en"]), Some(2));
+    assert_eq!(translate::column(["en_US", "it"]), None);
+    assert_eq!(translate::column(["C"]), None);
+    assert_eq!(translate::lookup("Close", 1), "Chiudi");
 }
 
 #[test]

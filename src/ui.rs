@@ -5,6 +5,7 @@ use crate::{
     shortcut,
     signer::{Result, Signer, check_certificate, common_name},
     token,
+    translate::{tr, tr_with},
 };
 use gtk4::{self as gtk, gdk, gdk_pixbuf::Pixbuf, gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
@@ -119,7 +120,9 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(28)
         .build();
-    let pin = adw::PasswordEntryRow::builder().title("Card PIN").build();
+    let pin = adw::PasswordEntryRow::builder()
+        .title(tr("Card PIN"))
+        .build();
     let ui = Rc::new(Ui {
         window: adw::ApplicationWindow::builder()
             .application(app)
@@ -132,30 +135,32 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         document: gtk::Stack::builder().hexpand(true).vexpand(true).build(),
         file_page: adw::StatusPage::builder()
             .icon_name("text-x-generic-symbolic")
-            .description("The signed copy is saved as a .p7m file, with the original inside.")
+            .description(tr(
+                "The signed copy is saved as a .p7m file, with the original inside.",
+            ))
             .build(),
         preview: gtk::DrawingArea::new(),
         side: gtk::Box::new(gtk::Orientation::Vertical, 24),
         format: adw::ComboRow::builder()
-            .title("Save as")
-            .model(&gtk::StringList::new(&["PDF", "P7M file"]))
+            .title(tr("Save as"))
+            .model(&gtk::StringList::new(&["PDF", tr("P7M file")]))
             .build(),
         page: adw::SpinRow::with_range(1.0, 1.0, 1.0),
         size: adw::SpinRow::with_range(50.0, 300.0, 10.0),
         image: adw::ActionRow::builder()
-            .title("Image")
-            .subtitle("Such as a logo or a handwritten signature")
+            .title(tr("Image"))
+            .subtitle(tr("Such as a logo or a handwritten signature"))
             .build(),
         remove_image: gtk::Button::builder()
             .icon_name("user-trash-symbolic")
-            .tooltip_text("Remove the image")
+            .tooltip_text(tr("Remove the image"))
             .valign(gtk::Align::Center)
             .css_classes(["flat"])
             .build(),
         drag: Cell::default(),
         stamps: boxed_list(),
         add_stamp: gtk::Button::builder()
-            .label("Add another signature")
+            .label(tr("Add another signature"))
             .css_classes(["flat"])
             .build(),
         identities: boxed_list(),
@@ -170,24 +175,24 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         state: RefCell::default(),
     });
     ui.preview
-        .update_property(&[gtk::accessible::Property::Label("Page preview")]);
+        .update_property(&[gtk::accessible::Property::Label(tr("Page preview"))]);
     ui.preview.set_cursor_from_name(Some("pointer"));
-    ui.page.set_title("Page");
-    ui.size.set_title("Size (%)");
+    ui.page.set_title(tr("Page"));
+    ui.size.set_title(tr("Size (%)"));
     ui.size.set_value(100.0);
     ui.pin_list.append(&ui.pin);
 
-    let open = gtk::Button::with_label("Open…");
+    let open = gtk::Button::with_label(tr("Open…"));
     let open_first = gtk::Button::builder()
-        .label("Choose a document…")
+        .label(tr("Choose a document…"))
         .halign(gtk::Align::Center)
         .css_classes(["suggested-action", "pill"])
         .build();
     ui.document.add_named(
         &adw::StatusPage::builder()
             .icon_name("document-edit-symbolic")
-            .title("Sign a document")
-            .description("Drop a file here, or choose one from your computer.")
+            .title(tr("Sign a document"))
+            .description(tr("Drop a file here, or choose one from your computer."))
             .child(&open_first)
             .build(),
         Some("empty"),
@@ -196,12 +201,16 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     ui.document.add_named(&ui.file_page, Some("file"));
 
     let pkcs12 = gtk::Button::builder()
-        .label("Use a certificate file…")
+        .label(tr("Use a certificate file…"))
         .css_classes(["flat"])
         .build();
-    let who = adw::PreferencesGroup::builder().title("Signing as").build();
+    let who = adw::PreferencesGroup::builder()
+        .title(tr("Signing as"))
+        .build();
     who.add(&ui.identities);
-    let look = adw::PreferencesGroup::builder().title("Signature").build();
+    let look = adw::PreferencesGroup::builder()
+        .title(tr("Signature"))
+        .build();
     look.add(&ui.format);
     look.add(&ui.page);
     look.add(&ui.size);
@@ -211,7 +220,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .bind_property("sensitive", &look, "description")
         .transform_to(|_, on: bool| {
             Some(if on {
-                "Drag the signature to move it, or its corner to resize it."
+                tr("Drag the signature to move it, or its corner to resize it.")
             } else {
                 ""
             })
@@ -219,7 +228,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .sync_create()
         .build();
     let choose_image = gtk::Button::builder()
-        .label("Choose…")
+        .label(tr("Choose…"))
         .valign(gtk::Align::Center)
         .build();
     ui.image.add_suffix(&ui.remove_image);
@@ -276,7 +285,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
 
     for button in [&open, &open_first] {
         on_click(button, &ui, async |ui| {
-            if let Some(file) = choose(&ui, "Open a document", None).await {
+            if let Some(file) = choose(&ui, tr("Open a document"), None).await {
                 ui.load(file).await?;
             }
             Ok(())
@@ -334,7 +343,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
                 .row_at_index(current as i32)
                 .and_downcast::<adw::ActionRow>()
             {
-                row.set_subtitle(&format!("Page {page}"));
+                row.set_subtitle(&tr_with("Page {}", page));
             }
             ui.preview.queue_draw();
         }
@@ -426,7 +435,7 @@ async fn first_questions(ui: Rc<Ui>) {
 /// Asks a question once. Closing it without an answer asks again next time.
 async fn ask(ui: &Ui, question: Question, title: &str, text: &str, yes: &str) -> Result<bool> {
     let dialog = adw::AlertDialog::new(Some(title), Some(text));
-    dialog.add_responses(&[("no", "No thanks"), ("yes", yes)]);
+    dialog.add_responses(&[("no", tr("No thanks")), ("yes", yes)]);
     dialog.set_response_appearance("yes", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("yes"));
     let answer = dialog.choose_future(Some(&ui.window)).await;
@@ -448,9 +457,9 @@ async fn offer_shortcut(ui: &Ui) -> Result<()> {
             let yes = ask(
                 ui,
                 Question::Shortcut,
-                "Add to your applications?",
-                "OpenTrueSign will appear in the applications menu, and as a choice for opening PDFs.",
-                "Add",
+                tr("Add to your applications?"),
+                tr("OpenTrueSign will appear in the applications menu, and as a choice for opening PDFs."),
+                tr("Add"),
             )
             .await?;
             if yes {
@@ -472,23 +481,25 @@ async fn offer_bit4id(ui: &Rc<Ui>) -> Result<()> {
     let yes = ask(
         ui,
         Question::Bit4id,
-        "Do you have a Bit4id card or token?",
-        "Most Italian signature cards need Bit4id's own driver to make legal signatures. \
-         OpenTrueSign can download it from Bit4id (2 MB) and keep it in your personal folder.\n\n\
-         The driver belongs to Bit4id and is not free software.",
-        "Download",
+        tr("Do you have a Bit4id card or token?"),
+        &format!(
+            "{}\n\n{}",
+            tr("Most Italian signature cards need Bit4id's own driver to make legal signatures. OpenTrueSign can download it from Bit4id (2 MB) and keep it in your personal folder."),
+            tr("The driver belongs to Bit4id and is not free software."),
+        ),
+        tr("Download"),
     )
     .await?;
     if !yes {
         return Ok(());
     }
     ui.toasts
-        .add_toast(adw::Toast::new("Downloading the Bit4id driver…"));
+        .add_toast(adw::Toast::new(tr("Downloading the Bit4id driver…")));
     gio::spawn_blocking(bit4id::download)
         .await
-        .map_err(|_| "The download failed unexpectedly")??;
+        .map_err(|_| tr("The download failed unexpectedly"))??;
     ui.toasts
-        .add_toast(adw::Toast::new("The Bit4id driver is ready"));
+        .add_toast(adw::Toast::new(tr("The Bit4id driver is ready")));
     ui.show_identities(); // it may say that a driver is missing
     Ok(())
 }
@@ -554,16 +565,16 @@ fn describe(cert: &X509) -> Result<String> {
     let left = Asn1Time::from_unix(0)?.diff(cert.not_after())?;
     let until =
         glib::DateTime::from_unix_local(i64::from(left.days) * 86400 + i64::from(left.secs))?;
-    let warning = if token::is_for_signatures(cert) {
-        ""
-    } else {
-        "\nNot made for legal signatures, only for things like logging in"
-    };
-    Ok(format!(
-        "Issued by {}\nValid until {}{warning}",
-        common_name(cert.issuer_name()),
-        until.format("%-d %B %Y")?
-    ))
+    let mut text = [
+        tr_with("Issued by {}", common_name(cert.issuer_name())),
+        tr_with("Valid until {}", until.format(tr("%-d %B %Y"))?),
+    ]
+    .join("\n");
+    if !token::is_for_signatures(cert) {
+        text += "\n";
+        text += tr("Not made for legal signatures, only for things like logging in");
+    }
+    Ok(text)
 }
 
 /// The image as a PDF wants it: colours and transparency apart.
@@ -586,8 +597,8 @@ fn pdf_image(pixbuf: &Pixbuf) -> pades::Image {
 
 impl Ui {
     fn show_error(&self, message: &str) {
-        let dialog = adw::AlertDialog::new(Some("That did not work"), Some(message));
-        dialog.add_response("close", "Close");
+        let dialog = adw::AlertDialog::new(Some(tr("That did not work")), Some(message));
+        dialog.add_response("close", tr("Close"));
         dialog.present(Some(&self.window));
     }
 
@@ -654,7 +665,7 @@ impl Ui {
     async fn add_file_identity(self: Rc<Self>) -> Result<()> {
         let Some(file) = choose(
             &self,
-            "Choose a certificate file",
+            tr("Choose a certificate file"),
             Some(&["*.p12", "*.pfx"]),
         )
         .await
@@ -662,17 +673,17 @@ impl Ui {
             return Ok(());
         };
         let der = file.load_bytes_future().await?.0;
-        let mut message = format!("Enter the password of {}.", name(&file));
+        let mut message = tr_with("Enter the password of {}.", name(&file));
         let signer = loop {
             // A new field each time, as a reused one does not get the focus.
             let password = adw::PasswordEntryRow::builder()
-                .title("Password")
+                .title(tr("Password"))
                 .activates_default(true)
                 .build();
             let list = boxed_list();
             list.append(&password);
-            let dialog = adw::AlertDialog::new(Some("Unlock certificate"), Some(&message));
-            dialog.add_responses(&[("cancel", "Cancel"), ("unlock", "Unlock")]);
+            let dialog = adw::AlertDialog::new(Some(tr("Unlock certificate")), Some(&message));
+            dialog.add_responses(&[("cancel", tr("Cancel")), ("unlock", tr("Unlock"))]);
             dialog.set_response_appearance("unlock", adw::ResponseAppearance::Suggested);
             dialog.set_default_response(Some("unlock"));
             dialog.set_close_response("cancel");
@@ -707,11 +718,11 @@ impl Ui {
         let state = self.state.borrow();
         if state.identities.is_empty() {
             let row = adw::ActionRow::builder()
-                .title("Insert your card or USB token")
+                .title(tr("Insert your card or USB token"))
                 .subtitle(if token::drivers().is_empty() {
-                    "Your card maker's software is not installed on this computer yet."
+                    tr("Your card maker's software is not installed on this computer yet.")
                 } else {
-                    "Your name appears here when it is found."
+                    tr("Your name appears here when it is found.")
                 })
                 .build();
             row.add_prefix(&gtk::Spinner::builder().spinning(true).build());
@@ -764,13 +775,13 @@ impl Ui {
     /// Keeps a copy of the image, scaled down to what is still sharp in a large stamp on paper.
     async fn choose_image(self: Rc<Self>) -> Result<()> {
         let patterns = ["*.png", "*.jpg", "*.jpeg", "*.PNG", "*.JPG", "*.JPEG"];
-        let Some(file) = choose(&self, "Choose an image", Some(&patterns)).await else {
+        let Some(file) = choose(&self, tr("Choose an image"), Some(&patterns)).await else {
             return Ok(());
         };
         let bytes = file.load_bytes_future().await?.0;
         let stream = gio::MemoryInputStream::from_bytes(&bytes);
         let image = Pixbuf::from_stream_at_scale(&stream, 720, 456, true, gio::Cancellable::NONE)
-            .map_err(|_| "This is not a PNG or JPEG image")?;
+            .map_err(|_| tr("This is not a PNG or JPEG image"))?;
         // Photos can be stored lying on their side.
         let image = image.apply_embedded_orientation().unwrap_or(image);
         let kept = settings::stamp_image();
@@ -825,8 +836,8 @@ impl Ui {
         let mut group: Option<gtk::CheckButton> = None;
         for (i, at) in stamps.iter().enumerate() {
             let row = adw::ActionRow::builder()
-                .title(format!("Signature {}", i + 1))
-                .subtitle(format!("Page {}", at.page))
+                .title(tr_with("Signature {}", i + 1))
+                .subtitle(tr_with("Page {}", at.page))
                 .build();
             let check = gtk::CheckButton::builder()
                 .valign(gtk::Align::Center)
@@ -844,7 +855,7 @@ impl Ui {
             ));
             let remove = gtk::Button::builder()
                 .icon_name("user-trash-symbolic")
-                .tooltip_text("Remove this signature")
+                .tooltip_text(tr("Remove this signature"))
                 .valign(gtk::Align::Center)
                 .css_classes(["flat"])
                 .build();
@@ -890,8 +901,8 @@ impl Ui {
         self.add_stamp.set_visible(is_pdf && self.signs_pdf());
         self.pin_list.set_visible(card);
         self.sign_label.set_text(&match &state.selected {
-            Some(identity) => format!("Sign as {}", identity.name()),
-            None => "Sign".into(),
+            Some(identity) => tr_with("Sign as {}", identity.name()),
+            None => tr("Sign").into(),
         });
         self.sign.set_sensitive(
             state.file.is_some()
@@ -1073,7 +1084,7 @@ impl Ui {
         let name = state
             .selected
             .as_ref()
-            .map_or("Your name".into(), Identity::name);
+            .map_or(tr("Your name").into(), Identity::name);
         let now = glib::DateTime::now_local().and_then(|now| {
             pades::stamp_lines(&name, &now).map_err(|_| glib::bool_error!("no time"))
         });
@@ -1090,9 +1101,9 @@ impl Ui {
         let pin = self.pin.text();
         let (source, data, stamps, image, identity) = {
             let state = self.state.borrow();
-            let (file, data) = state.file.clone().ok_or("Open a document first")?;
+            let (file, data) = state.file.clone().ok_or(tr("Open a document first"))?;
             let stamps = state.stamps.clone();
-            let identity = state.selected.clone().ok_or("Choose who signs first")?;
+            let identity = state.selected.clone().ok_or(tr("Choose who signs first"))?;
             let image = state.image.as_ref().map(pdf_image);
             (file, data, stamps, image, identity)
         };
@@ -1100,12 +1111,12 @@ impl Ui {
         let original = name(&source);
         let suggested = if pades {
             let stem = original.strip_suffix(".pdf").unwrap_or(&original);
-            format!("{stem}-signed.pdf")
+            tr_with("{}-signed.pdf", stem)
         } else {
             format!("{original}.p7m")
         };
         let dialog = gtk::FileDialog::builder()
-            .title("Save the signed document")
+            .title(tr("Save the signed document"))
             .initial_name(suggested)
             .build();
         dialog.set_initial_folder(source.parent().as_ref());
@@ -1115,7 +1126,7 @@ impl Ui {
 
         // Never keep the PIN: retrying a wrong one by accident can block the card.
         self.pin.set_text("");
-        self.sign_label.set_text("Signing…");
+        self.sign_label.set_text(tr("Signing…"));
         let is_card = identity.is_card();
         let signed = gio::spawn_blocking(move || {
             let sign = |signer: &Signer| {
@@ -1137,7 +1148,7 @@ impl Ui {
             }
         })
         .await
-        .map_err(|_| "Signing failed unexpectedly")?;
+        .map_err(|_| tr("Signing failed unexpectedly"))?;
         if signed.is_err() && is_card {
             self.find_cards().await; // it may have been taken out
         }
@@ -1145,7 +1156,7 @@ impl Ui {
             .replace_contents_future(signed?, None, false, gio::FileCreateFlags::NONE)
             .await
             .map_err(|(_, e)| e)?;
-        let toast = adw::Toast::new(&format!("Saved {}", name(&target)));
+        let toast = adw::Toast::new(&tr_with("Saved {}", name(&target)));
         toast.set_use_markup(false);
         self.toasts.add_toast(toast);
         Ok(())

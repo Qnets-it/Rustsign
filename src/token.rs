@@ -3,6 +3,7 @@
 use crate::{
     bit4id,
     signer::{Result, Signer},
+    translate::{tr, tr_with},
 };
 use foreign_types_shared::ForeignType;
 use openssl::{
@@ -204,23 +205,24 @@ pub fn unlock<T>(
     sign: impl FnOnce(&Signer) -> Result<T>,
 ) -> Result<T> {
     with_driver(&identity.driver, Some(pin), || {
-        let keys: Vec<PKey<Private>> = load(
-            c"pkcs11:type=private",
-            STORE_INFO_PKEY,
-            |info| unsafe {
+        let keys: Vec<PKey<Private>> =
+            load(c"pkcs11:type=private", STORE_INFO_PKEY, |info| unsafe {
                 let key = OSSL_STORE_INFO_get1_PKEY(info);
                 (!key.is_null()).then(|| PKey::from_ptr(key))
-            },
-        )
-        .map_err(|e| {
-            format!(
-                "Could not unlock the card. Check that it is inserted and the PIN is right.\n\n{e}"
-            )
-        })?;
+            })
+            .map_err(|e| {
+                format!(
+                    "{}\n\n{e}",
+                    tr(
+                        "Could not unlock the card. Check that it is inserted and the PIN is right."
+                    )
+                )
+            })?;
         if keys.is_empty() {
-            return Err(
-                "Could not unlock the card. Check that it is inserted and the PIN is right.".into(),
-            );
+            return Err(tr(
+                "Could not unlock the card. Check that it is inserted and the PIN is right.",
+            )
+            .into());
         }
         // Parsed again so that they belong to this driver's context.
         let own = |c: &X509| -> Result<X509> { Ok(X509::from_der(&c.to_der()?)?) };
@@ -230,7 +232,7 @@ pub fn unlock<T>(
         ErrorStack::get(); // a mismatch leaves errors queued
         sign(&Signer {
             cert,
-            key: key.ok_or("The card has no private key for this certificate")?,
+            key: key.ok_or(tr("The card has no private key for this certificate"))?,
             chain: identity.chain.iter().map(own).collect::<Result<_>>()?,
         })
     })
@@ -300,7 +302,7 @@ fn with_driver<T>(
         if ffi::OSSL_PROVIDER_load(own, c"default".as_ptr()).is_null()
             || OSSL_PROVIDER_load_ex(own, c"pkcs11".as_ptr(), params.as_mut_ptr()).is_null()
         {
-            return Err(format!("Could not load the card driver ({})", ErrorStack::get()).into());
+            return Err(tr_with("Could not load the card driver ({})", ErrorStack::get()).into());
         }
         context
     };
@@ -318,7 +320,7 @@ fn load<T>(uri: &CStr, kind: c_int, take: impl Fn(*const c_void) -> Option<T>) -
             ptr::null_mut(),
         );
         if store.is_null() {
-            return Err(format!("Could not read the card ({})", ErrorStack::get()).into());
+            return Err(tr_with("Could not read the card ({})", ErrorStack::get()).into());
         }
         OSSL_STORE_expect(store, kind);
         while OSSL_STORE_eof(store) == 0 {

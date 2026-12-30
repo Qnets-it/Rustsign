@@ -1,5 +1,5 @@
 //! Puts the AppImage in the applications menu, which nothing else does for it.
-use crate::{settings::make_parent, signer::Result};
+use crate::{settings::make_parent, signer::Result, translate::tr};
 use gtk4::glib;
 use std::{
     fs,
@@ -29,7 +29,7 @@ pub fn install(appimage: &Path) -> Result<()> {
 pub fn install_in(data: &Path, appimage: &Path) -> Result<()> {
     let path = appimage
         .to_str()
-        .ok_or("The app's folder has an unusual name")?;
+        .ok_or(tr("The app's folder has an unusual name"))?;
     let icon = data.join("icons/hicolor/scalable/apps/network.qnets.OpenTrueSign.svg");
     let entry = entry_path(data);
     make_parent(&icon)?;

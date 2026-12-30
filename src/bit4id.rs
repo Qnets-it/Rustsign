@@ -1,6 +1,6 @@
 //! Downloads Bit4id's own card driver, the only one that makes legal signatures with its cards.
 //! It is "All rights reserved", so each user gets it from Bit4id and we never ship it.
-use crate::signer::Result;
+use crate::{signer::Result, translate::tr};
 use gtk4::glib;
 use std::{
     fs,
@@ -53,7 +53,7 @@ pub fn install(folder: &Path) -> Result<()> {
     let tar = driver_tar(response.into_body().into_reader())
         .ok()
         .filter(|tar| hex(&openssl::sha::sha256(tar)) == DRIVER_SHA256)
-        .ok_or("Bit4id's download was interrupted, or has changed. Try again, or install the driver from Bit4id's website")?;
+        .ok_or(tr("Bit4id's download was interrupted, or has changed. Try again, or install the driver from Bit4id's website"))?;
 
     // Moved into place whole, so that a half-written driver is never loaded.
     let partial = folder.with_extension("partial");

@@ -6,6 +6,7 @@ mod signer;
 #[cfg(test)]
 mod tests;
 mod token;
+mod translate;
 mod ui;
 
 use gtk4::{gio, glib, prelude::*};

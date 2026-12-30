@@ -1,5 +1,8 @@
 //! PAdES B-B: appends a visible signature to a PDF without touching its existing bytes.
-use crate::signer::{Result, Signer, common_name};
+use crate::{
+    signer::{Result, Signer, common_name},
+    translate::tr,
+};
 use gtk4::glib::DateTime;
 use lopdf::{
     Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, StringFormat,
@@ -75,7 +78,7 @@ pub fn font_size(line: &str, left: f64) -> f64 {
 
 pub fn stamp_lines(name: &str, when: &DateTime) -> Result<[String; 3]> {
     Ok([
-        "Signed digitally by".into(),
+        tr("Signed digitally by").into(),
         name.into(),
         when.format("%Y-%m-%d %H:%M:%S %:z")?.into(),
     ])
@@ -105,18 +108,18 @@ pub fn sign(
 ) -> Result<Vec<u8>> {
     let prev = Document::load_mem(pdf)?;
     if prev.is_encrypted() || prev.was_encrypted() {
-        return Err("Password-protected PDFs cannot be signed".into());
+        return Err(tr("Password-protected PDFs cannot be signed").into());
     }
     if prev.xref_start == 0 {
-        return Err("This PDF is damaged. Repair it before signing".into());
+        return Err(tr("This PDF is damaged. Repair it before signing").into());
     }
     if forbids_changes(&prev) {
-        return Err("This PDF is certified and does not allow further signatures".into());
+        return Err(tr("This PDF is certified and does not allow further signatures").into());
     }
     let page_id = *prev
         .get_pages()
         .get(&at.page)
-        .ok_or("The PDF has no such page")?;
+        .ok_or(tr("The PDF has no such page"))?;
     let (rect, rotation) = stamp_rect(&prev, page_id, at)?;
     let root_id = prev.trailer.get(b"Root")?.as_reference()?;
     let mut page = prev.get_dictionary(page_id)?.clone();
@@ -196,7 +199,7 @@ fn embed_signature(out: &mut [u8], update_start: usize, signer: &Signer) -> Resu
 
     let cms = signer.sign_detached(&[&out[..start], &out[end..]].concat())?;
     if cms.len() > SIGNATURE_BYTES {
-        return Err("The certificate chain is too large for the PDF signature".into());
+        return Err(tr("The certificate chain is too large for the PDF signature").into());
     }
     let hex: String = cms.iter().map(|b| format!("{b:02x}")).collect();
     out[start + 1..start + 1 + hex.len()].copy_from_slice(hex.as_bytes());
@@ -208,7 +211,7 @@ fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Result<usize> {
         .windows(needle.len())
         .position(|w| w == needle)
         .map(|i| from + i)
-        .ok_or_else(|| "Could not reserve space for the signature".into())
+        .ok_or_else(|| tr("Could not reserve space for the signature").into())
 }
 
 fn dict<'a>(doc: &'a Document, parent: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
@@ -271,7 +274,7 @@ fn page_box(doc: &Document, page: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
 
 /// Converts the on-screen position to PDF coordinates, honouring crop box and page rotation.
 fn stamp_rect(doc: &Document, page: ObjectId, at: Placement) -> Result<([f32; 4], i64)> {
-    let media = page_box(doc, page, b"MediaBox").ok_or("The page has no size")?;
+    let media = page_box(doc, page, b"MediaBox").ok_or(tr("The page has no size"))?;
     let crop = page_box(doc, page, b"CropBox").unwrap_or(media);
     let (left, bottom) = (crop[0].max(media[0]), crop[1].max(media[1]));
     let (w, h) = (crop[2].min(media[2]) - left, crop[3].min(media[3]) - bottom);
