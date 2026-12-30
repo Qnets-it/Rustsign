@@ -1,3 +1,4 @@
+mod bit4id;
 mod pades;
 mod settings;
 mod shortcut;

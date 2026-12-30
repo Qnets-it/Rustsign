@@ -20,12 +20,14 @@ pub fn make_parent(file: &std::path::Path) -> std::io::Result<()> {
 #[derive(Clone, Copy)]
 pub enum Question {
     Shortcut,
+    Bit4id,
 }
 
 impl Question {
     fn key(self) -> &'static str {
         match self {
             Question::Shortcut => "shortcut",
+            Question::Bit4id => "bit4id",
         }
     }
 }

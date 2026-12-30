@@ -1,4 +1,5 @@
 use crate::{
+    bit4id,
     pades::{self, Placement},
     shortcut,
     signer::{Signer, common_name},
@@ -346,6 +347,22 @@ fn shortcut_starts_the_appimage() {
         dir.join("icons/hicolor/scalable/apps/network.qnets.OpenTrueSign.svg")
             .exists()
     );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Fails when Bit4id publishes a new version: update the constants in bit4id.rs then.
+#[test]
+#[ignore = "run by check.sh, downloads from Bit4id"]
+fn downloads_the_bit4id_driver() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-bit4id-{}", std::process::id()));
+    // Twice, as a second download replaces the first.
+    for _ in 0..2 {
+        bit4id::install(&dir.join("bit4id")).unwrap();
+    }
+    let driver = dir.join("bit4id/usr/lib/bit4id/libbit4xpki.so");
+    assert_eq!(fs::metadata(&driver).unwrap().len(), 2_207_317);
+    // It loads, and finds no card here or a real one.
+    token::identities(&[driver]);
     fs::remove_dir_all(dir).unwrap();
 }
 

@@ -1,4 +1,5 @@
 use crate::{
+    bit4id,
     pades::{self, Placement, STAMP_HEIGHT, STAMP_WIDTH},
     settings::{self, Question},
     shortcut,
@@ -417,6 +418,9 @@ async fn first_questions(ui: Rc<Ui>) {
     if let Err(e) = offer_shortcut(&ui).await {
         ui.show_error(&e.to_string());
     }
+    if let Err(e) = offer_bit4id(&ui).await {
+        ui.show_error(&e.to_string());
+    }
 }
 
 /// Asks a question once. Closing it without an answer asks again next time.
@@ -456,6 +460,37 @@ async fn offer_shortcut(ui: &Ui) -> Result<()> {
             Ok(())
         }
     }
+}
+
+async fn offer_bit4id(ui: &Rc<Ui>) -> Result<()> {
+    if !bit4id::AVAILABLE
+        || token::has_bit4id_driver()
+        || settings::answer(Question::Bit4id).is_some()
+    {
+        return Ok(());
+    }
+    let yes = ask(
+        ui,
+        Question::Bit4id,
+        "Do you have a Bit4id card or token?",
+        "Most Italian signature cards need Bit4id's own driver to make legal signatures. \
+         OpenTrueSign can download it from Bit4id (2 MB) and keep it in your personal folder.\n\n\
+         The driver belongs to Bit4id and is not free software.",
+        "Download",
+    )
+    .await?;
+    if !yes {
+        return Ok(());
+    }
+    ui.toasts
+        .add_toast(adw::Toast::new("Downloading the Bit4id driver…"));
+    gio::spawn_blocking(bit4id::download)
+        .await
+        .map_err(|_| "The download failed unexpectedly")??;
+    ui.toasts
+        .add_toast(adw::Toast::new("The Bit4id driver is ready"));
+    ui.show_identities(); // it may say that a driver is missing
+    Ok(())
 }
 
 fn boxed_list() -> gtk::ListBox {

@@ -53,7 +53,10 @@ For a driver somewhere else, set `OPENTRUESIGN_DRIVERS=/path/to/driver.so`.
 
 > [!IMPORTANT]
 > Legally valid signatures (*firma digitale*) with Bit4id cards and tokens need Bit4id's own driver.
-> It is closed source and we cannot distribute it, so install it yourself.
+> It is closed source and we cannot distribute it. On x86_64, the app offers to download it from Bit4id for you
+> the first time it starts.
+
+To install it for the whole system instead:
 
 | System | How to install |
 | --- | --- |

@@ -1,6 +1,9 @@
 //! Smart cards and USB tokens, through OpenSSL's store API and pkcs11-provider.
 //! The driver is found by trying every known one and seeing which can read the card.
-use crate::signer::{Result, Signer};
+use crate::{
+    bit4id,
+    signer::{Result, Signer},
+};
 use foreign_types_shared::ForeignType;
 use openssl::{
     error::ErrorStack,
@@ -93,9 +96,19 @@ pub fn drivers() -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = std::env::split_paths(&listed)
         .filter(|p| p.is_file())
         .collect();
-    let dirs: Vec<&Path> = DRIVER_DIRS.iter().map(Path::new).collect();
+    let downloaded = bit4id::driver_dir();
+    let mut dirs: Vec<&Path> = DRIVER_DIRS.iter().map(Path::new).collect();
+    dirs.push(&downloaded);
     found.extend(find_drivers(&dirs));
     found
+}
+
+/// Whether Bit4id's own driver is among the installed ones.
+pub fn has_bit4id_driver() -> bool {
+    drivers().iter().any(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("libbit4"))
+    })
 }
 
 pub fn find_drivers(dirs: &[&Path]) -> Vec<PathBuf> {
