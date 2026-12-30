@@ -17,6 +17,7 @@
 - 🪪 **Finds your card by itself**: insert it and your name appears
 - 🖋️ **Visible signatures**: drag the "Signed digitally by" stamp into place, and its corner to resize it
 - 📑 **Several signatures at once**, on any pages, with the PIN typed once
+- 🖼️ **Your own image** in the stamp, such as a logo or a handwritten signature
 - 📎 **Signs any file**, not only PDFs
 - 🔑 **No card?** Use a `.p12` certificate file
 

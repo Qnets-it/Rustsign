@@ -85,7 +85,7 @@ fn sign_pdf(pdf: &[u8], signer: &Signer, y: f64) -> Vec<u8> {
         y,
         ..Default::default()
     };
-    pades::sign(pdf, signer, at, &DateTime::now_local().unwrap()).unwrap()
+    pades::sign(pdf, signer, at, None, &DateTime::now_local().unwrap()).unwrap()
 }
 
 fn verify(cms: &[u8], detached: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -156,7 +156,7 @@ fn signs_once_per_stamp() {
         ..Default::default()
     });
     let when = DateTime::now_local().unwrap();
-    let signed = pades::sign_all(&pdf(0), &signer(2048, 1, 10), &stamps, &when).unwrap();
+    let signed = pades::sign_all(&pdf(0), &signer(2048, 1, 10), &stamps, None, &when).unwrap();
     assert_eq!(verify_pdf(&signed), [true; 3]);
 }
 
@@ -185,7 +185,7 @@ fn stamp_size_reaches_the_pdf() {
             ..Default::default()
         };
         let when = DateTime::now_local().unwrap();
-        let signed = pades::sign(&pdf(rotate), &signer(2048, 1, 10), at, &when).unwrap();
+        let signed = pades::sign(&pdf(rotate), &signer(2048, 1, 10), at, None, &when).unwrap();
         let doc = Document::load_mem(&signed).unwrap();
         let mut fields = doc.objects.values().filter_map(|o| o.as_dict().ok());
         let field = fields.find(|d| d.has(b"Rect")).unwrap();
@@ -238,6 +238,20 @@ fn write_samples() {
     .unwrap();
     let compressed = sign_pdf(&sign_pdf(&compressed_pdf(), &s, 100.0), &s, 200.0);
     fs::write(dir.join("compressed.pdf"), compressed).unwrap();
+    // Half see-through red, wider than tall.
+    let image = pades::Image {
+        width: 4,
+        height: 2,
+        rgb: [255, 0, 0].repeat(8),
+        alpha: vec![128; 8],
+    };
+    let at = Placement {
+        size: 2.0,
+        ..Default::default()
+    };
+    let when = DateTime::now_local().unwrap();
+    let with_image = pades::sign_all(&pdf(90), &s, &[at], Some(&image), &when).unwrap();
+    fs::write(dir.join("image.pdf"), with_image).unwrap();
     fs::write(dir.join("plain.pdf"), pdf(0)).unwrap();
     fs::write(dir.join("doc.p7m"), s.sign_enveloped(b"hello\n").unwrap()).unwrap();
     fs::write(dir.join("cert.pem"), s.cert.to_pem().unwrap()).unwrap();

@@ -48,6 +48,31 @@ impl Placement {
     }
 }
 
+/// An image for the stamp, one byte per channel and no padding between rows.
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub alpha: Vec<u8>,
+}
+
+/// The size in the stamp of an image with these proportions. It goes at the left, 6 points in.
+pub fn image_size(width: f64, height: f64) -> (f64, f64) {
+    let scale = (60.0 / width).min((STAMP_HEIGHT - 12.0) / height);
+    (width * scale, height * scale)
+}
+
+/// Where the text starts, next to an image of this width in the stamp.
+pub fn text_left(image_width: Option<f64>) -> f64 {
+    image_width.map_or(6.0, |width| width + 12.0)
+}
+
+/// 0.7 em is wider than the average Helvetica capital, so long names still fit.
+pub fn font_size(line: &str, left: f64) -> f64 {
+    let widest = 0.7 * line.chars().count().max(1) as f64;
+    ((STAMP_WIDTH - left - 6.0) / widest).min(10.0)
+}
+
 pub fn stamp_lines(name: &str, when: &DateTime) -> Result<[String; 3]> {
     Ok([
         "Signed digitally by".into(),
@@ -61,16 +86,23 @@ pub fn sign_all(
     pdf: &[u8],
     signer: &Signer,
     stamps: &[Placement],
+    image: Option<&Image>,
     when: &DateTime,
 ) -> Result<Vec<u8>> {
     let mut signed = pdf.to_vec();
     for at in stamps {
-        signed = sign(&signed, signer, *at, when)?;
+        signed = sign(&signed, signer, *at, image, when)?;
     }
     Ok(signed)
 }
 
-pub fn sign(pdf: &[u8], signer: &Signer, at: Placement, when: &DateTime) -> Result<Vec<u8>> {
+pub fn sign(
+    pdf: &[u8],
+    signer: &Signer,
+    at: Placement,
+    image: Option<&Image>,
+    when: &DateTime,
+) -> Result<Vec<u8>> {
     let prev = Document::load_mem(pdf)?;
     if prev.is_encrypted() || prev.was_encrypted() {
         return Err("Password-protected PDFs cannot be signed".into());
@@ -106,9 +138,16 @@ pub fn sign(pdf: &[u8], signer: &Signer, at: Placement, when: &DateTime) -> Resu
         "ByteRange" => vec![0.into(), RANGE_PLACEHOLDER.into(), RANGE_PLACEHOLDER.into(), RANGE_PLACEHOLDER.into()],
         "Contents" => Object::String(vec![0; SIGNATURE_BYTES], StringFormat::Hexadecimal),
     });
+    let image = image
+        .map(|image| -> Result<_> {
+            let (w, h) = image_size(image.width.into(), image.height.into());
+            Ok((add_image(doc, image)?, w, h))
+        })
+        .transpose()?;
     let appearance = appearance(
         &stamp_lines(&common_name(signer.cert.subject_name()), when)?,
         rotation,
+        image,
     )?;
     let appearance = doc.add_object(appearance);
     let field = doc.add_object(dictionary! {
@@ -261,9 +300,35 @@ fn stamp_rect(doc: &Document, page: ObjectId, at: Placement) -> Result<([f32; 4]
     Ok((rect.map(|v| v as f32), rotation))
 }
 
+fn add_image(doc: &mut Document, image: &Image) -> Result<ObjectId> {
+    let mut stream = |space: &str, data: &[u8], mask: Option<ObjectId>| -> Result<ObjectId> {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => i64::from(image.width),
+            "Height" => i64::from(image.height),
+            "ColorSpace" => space,
+            "BitsPerComponent" => 8,
+        };
+        if let Some(mask) = mask {
+            dict.set("SMask", mask);
+        }
+        let mut stream = Stream::new(dict, data.to_vec());
+        stream.compress()?;
+        Ok(doc.add_object(stream))
+    };
+    let mask = stream("DeviceGray", &image.alpha, None)?;
+    stream("DeviceRGB", &image.rgb, Some(mask))
+}
+
+/// `image` is an image object and its size in the stamp.
 // shortcut: Helvetica is not embedded and covers Western European letters only, embed a font
 // for PDF/A output or for names in other scripts.
-fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
+fn appearance(
+    lines: &[String; 3],
+    rotation: i64,
+    image: Option<(ObjectId, f64, f64)>,
+) -> Result<Stream> {
     let (w, h) = (STAMP_WIDTH as f32, STAMP_HEIGHT as f32);
     let mut ops = vec![
         Operation::new(
@@ -272,6 +337,24 @@ fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
         ),
         Operation::new("S", vec![]),
     ];
+    let left = text_left(image.map(|(_, w, _)| w));
+    let mut resources = dictionary! { "Font" => dictionary! { "F" => dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    } } };
+    if let Some((id, w, h)) = image {
+        let bottom = (STAMP_HEIGHT - h) / 2.0;
+        let place = [w, 0.0, 0.0, h, 6.0, bottom].map(|v| Object::from(v as f32));
+        ops.extend([
+            Operation::new("q", vec![]),
+            Operation::new("cm", place.to_vec()),
+            Operation::new("Do", vec!["I".into()]),
+            Operation::new("Q", vec![]),
+        ]);
+        resources.set("XObject", dictionary! { "I" => id });
+    }
     for (line, y) in lines.iter().zip([35.0f32, 21.0, 8.0]) {
         let text: Vec<u8> = line
             .chars()
@@ -280,12 +363,11 @@ fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
                 _ => b'?',
             })
             .collect();
-        // 0.7 em is wider than the average Helvetica capital, so long names still fit.
-        let size = (10.0f32).min((w - 12.0) / (0.7 * text.len().max(1) as f32));
+        let size = font_size(line, left) as f32;
         ops.extend([
             Operation::new("BT", vec![]),
             Operation::new("Tf", vec!["F".into(), size.into()]),
-            Operation::new("Td", vec![6.0f32.into(), y.into()]),
+            Operation::new("Td", vec![(left as f32).into(), y.into()]),
             Operation::new("Tj", vec![Object::String(text, StringFormat::Literal)]),
             Operation::new("ET", vec![]),
         ]);
@@ -302,12 +384,7 @@ fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
             "Subtype" => "Form",
             "BBox" => vec![0.into(), 0.into(), w.into(), h.into()],
             "Matrix" => matrix.map(Object::from).to_vec(),
-            "Resources" => dictionary! { "Font" => dictionary! { "F" => dictionary! {
-                "Type" => "Font",
-                "Subtype" => "Type1",
-                "BaseFont" => "Helvetica",
-                "Encoding" => "WinAnsiEncoding",
-            } } },
+            "Resources" => resources,
         },
         Content { operations: ops }.encode()?,
     ))

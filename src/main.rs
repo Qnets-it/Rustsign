@@ -1,4 +1,5 @@
 mod pades;
+mod settings;
 mod signer;
 #[cfg(test)]
 mod tests;

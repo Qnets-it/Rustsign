@@ -1,9 +1,10 @@
 use crate::{
     pades::{self, Placement, STAMP_HEIGHT, STAMP_WIDTH},
+    settings,
     signer::{Result, Signer, check_certificate, common_name},
     token,
 };
-use gtk4::{self as gtk, gdk, gio, glib, prelude::*};
+use gtk4::{self as gtk, gdk, gdk_pixbuf::Pixbuf, gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 use openssl::{asn1::Asn1Time, x509::X509};
 use std::{
@@ -48,6 +49,8 @@ struct State {
     stamps: Vec<Placement>,
     /// The stamp that the page and size rows are about. Its page is the one shown.
     current: usize,
+    /// Goes in every stamp.
+    image: Option<Pixbuf>,
     identities: Vec<Identity>,
     selected: Option<Identity>,
 }
@@ -59,6 +62,7 @@ impl Default for State {
             pdf: None,
             stamps: vec![Placement::default()],
             current: 0,
+            image: Pixbuf::from_file(settings::stamp_image()).ok(),
             identities: vec![],
             selected: None,
         }
@@ -92,6 +96,8 @@ struct Ui {
     page: adw::SpinRow,
     /// In percent.
     size: adw::SpinRow,
+    image: adw::ActionRow,
+    remove_image: gtk::Button,
     drag: Cell<Option<Drag>>,
     /// The stamps, when there are several.
     stamps: gtk::ListBox,
@@ -134,6 +140,16 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
             .build(),
         page: adw::SpinRow::with_range(1.0, 1.0, 1.0),
         size: adw::SpinRow::with_range(50.0, 300.0, 10.0),
+        image: adw::ActionRow::builder()
+            .title("Image")
+            .subtitle("Such as a logo or a handwritten signature")
+            .build(),
+        remove_image: gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Remove the image")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build(),
         drag: Cell::default(),
         stamps: boxed_list(),
         add_stamp: gtk::Button::builder()
@@ -187,6 +203,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     look.add(&ui.format);
     look.add(&ui.page);
     look.add(&ui.size);
+    look.add(&ui.image);
     // The hint is about the visible signature, which only a signed PDF has.
     ui.page
         .bind_property("sensitive", &look, "description")
@@ -199,6 +216,12 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         })
         .sync_create()
         .build();
+    let choose_image = gtk::Button::builder()
+        .label("Choose…")
+        .valign(gtk::Align::Center)
+        .build();
+    ui.image.add_suffix(&ui.remove_image);
+    ui.image.add_suffix(&choose_image);
     ui.side.append(&who);
     ui.side.append(&ui.pin_list);
     ui.side.append(&pkcs12);
@@ -258,6 +281,8 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         });
     }
     on_click(&pkcs12, &ui, Ui::add_file_identity);
+    on_click(&choose_image, &ui, Ui::choose_image);
+    on_click(&ui.remove_image, &ui, Ui::remove_image);
     on_click(&ui.sign, &ui, Ui::sign);
     let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
     drop.connect_drop(glib::clone!(
@@ -458,6 +483,24 @@ fn describe(cert: &X509) -> Result<String> {
     ))
 }
 
+/// The image as a PDF wants it: colours and transparency apart.
+fn pdf_image(pixbuf: &Pixbuf) -> pades::Image {
+    let (width, height) = (pixbuf.width() as usize, pixbuf.height() as usize);
+    let channels = pixbuf.n_channels() as usize;
+    let bytes = pixbuf.read_pixel_bytes();
+    let rows = bytes.chunks(pixbuf.rowstride() as usize).take(height);
+    let pixels = rows.flat_map(|row| row[..width * channels].chunks(channels));
+    let (rgb, alpha): (Vec<_>, Vec<_>) = pixels
+        .map(|p| ([p[0], p[1], p[2]], p.get(3).copied().unwrap_or(255)))
+        .unzip();
+    pades::Image {
+        width: width as u32,
+        height: height as u32,
+        rgb: rgb.concat(),
+        alpha,
+    }
+}
+
 impl Ui {
     async fn load(self: Rc<Self>, file: gio::File) -> Result<()> {
         let bytes = file.load_bytes_future().await?.0;
@@ -629,6 +672,33 @@ impl Ui {
         }
     }
 
+    /// Keeps a copy of the image, scaled down to what is still sharp in a large stamp on paper.
+    async fn choose_image(self: Rc<Self>) -> Result<()> {
+        let patterns = ["*.png", "*.jpg", "*.jpeg", "*.PNG", "*.JPG", "*.JPEG"];
+        let Some(file) = choose(&self, "Choose an image", Some(&patterns)).await else {
+            return Ok(());
+        };
+        let bytes = file.load_bytes_future().await?.0;
+        let stream = gio::MemoryInputStream::from_bytes(&bytes);
+        let image = Pixbuf::from_stream_at_scale(&stream, 720, 456, true, gio::Cancellable::NONE)
+            .map_err(|_| "This is not a PNG or JPEG image")?;
+        // Photos can be stored lying on their side.
+        let image = image.apply_embedded_orientation().unwrap_or(image);
+        let kept = settings::stamp_image();
+        settings::make_parent(&kept)?;
+        image.savev(&kept, "png", &[])?;
+        self.state.borrow_mut().image = Some(image);
+        Ok(())
+    }
+
+    async fn remove_image(self: Rc<Self>) -> Result<()> {
+        self.state.borrow_mut().image = None;
+        match std::fs::remove_file(settings::stamp_image()) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()), // another window may have removed it
+        }
+    }
+
     /// Adds a stamp above the current one, or below it at the top of the page.
     fn add_stamp(self: &Rc<Self>) {
         {
@@ -725,6 +795,8 @@ impl Ui {
         for row in [&self.page, &self.size] {
             row.set_sensitive(is_pdf && self.signs_pdf());
         }
+        self.image.set_sensitive(is_pdf && self.signs_pdf());
+        self.remove_image.set_visible(state.image.is_some());
         self.stamps.set_sensitive(is_pdf && self.signs_pdf());
         self.add_stamp.set_visible(is_pdf && self.signs_pdf());
         self.pin_list.set_visible(card);
@@ -896,7 +968,19 @@ impl Ui {
         }
         cr.rectangle(0.0, 0.0, STAMP_WIDTH, STAMP_HEIGHT);
         cr.clip();
-        cr.set_font_size(10.0);
+        let image = state.image.as_ref().map(|image| {
+            let (w, h) = (image.width().into(), image.height().into());
+            (image, w, pades::image_size(w, h))
+        });
+        if let Some((image, full_width, (width, height))) = image {
+            cr.save()?;
+            cr.translate(6.0, (STAMP_HEIGHT - height) / 2.0);
+            cr.scale(width / full_width, width / full_width);
+            cr.set_source_pixbuf(image, 0.0, 0.0);
+            cr.paint()?;
+            cr.restore()?;
+        }
+        let left = pades::text_left(image.map(|(_, _, (width, _))| width));
         let name = state
             .selected
             .as_ref()
@@ -905,7 +989,8 @@ impl Ui {
             pades::stamp_lines(&name, &now).map_err(|_| glib::bool_error!("no time"))
         });
         for (line, up) in now.iter().flatten().zip([35.0, 21.0, 8.0]) {
-            cr.move_to(6.0, STAMP_HEIGHT - up);
+            cr.set_font_size(pades::font_size(line, left));
+            cr.move_to(left, STAMP_HEIGHT - up);
             cr.show_text(line)?;
         }
         cr.restore()
@@ -914,12 +999,13 @@ impl Ui {
     async fn sign(self: Rc<Self>) -> Result<()> {
         let pades = self.signs_pdf();
         let pin = self.pin.text();
-        let (source, data, stamps, identity) = {
+        let (source, data, stamps, image, identity) = {
             let state = self.state.borrow();
             let (file, data) = state.file.clone().ok_or("Open a document first")?;
             let stamps = state.stamps.clone();
             let identity = state.selected.clone().ok_or("Choose who signs first")?;
-            (file, data, stamps, identity)
+            let image = state.image.as_ref().map(pdf_image);
+            (file, data, stamps, image, identity)
         };
 
         let original = name(&source);
@@ -945,7 +1031,13 @@ impl Ui {
         let signed = gio::spawn_blocking(move || {
             let sign = |signer: &Signer| {
                 if pades {
-                    pades::sign_all(&data, signer, &stamps, &glib::DateTime::now_local()?)
+                    pades::sign_all(
+                        &data,
+                        signer,
+                        &stamps,
+                        image.as_ref(),
+                        &glib::DateTime::now_local()?,
+                    )
                 } else {
                     signer.sign_enveloped(&data)
                 }

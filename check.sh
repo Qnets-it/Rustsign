@@ -14,7 +14,7 @@ softhsm2-util --init-token --free --label test --pin 1234 --so-pin 1234 >/dev/nu
 cargo test -- --include-ignored
 
 cd target/samples
-for f in r0 r90 r180 r270 twice compressed; do
+for f in r0 r90 r180 r270 twice image compressed; do
     qpdf --check $f.pdf >/dev/null
     report=$(pdfsig -nocert $f.pdf)
     signatures=$(grep -c '^Signature #' <<<"$report")
