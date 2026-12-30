@@ -188,15 +188,13 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .halign(gtk::Align::Center)
         .css_classes(["suggested-action", "pill"])
         .build();
-    ui.document.add_named(
-        &adw::StatusPage::builder()
-            .icon_name("document-edit-symbolic")
-            .title(tr("Sign a document"))
-            .description(tr("Drop a file here, or choose one from your computer."))
-            .child(&open_first)
-            .build(),
-        Some("empty"),
-    );
+    let start = adw::StatusPage::builder()
+        .title(tr("Sign a document"))
+        .description(tr("Drop a file here, or choose one from your computer."))
+        .child(&open_first)
+        .build();
+    start.set_paintable(logo().as_ref());
+    ui.document.add_named(&start, Some("empty"));
     ui.document.add_named(&ui.preview, Some("pdf"));
     ui.document.add_named(&ui.file_page, Some("file"));
 
@@ -502,6 +500,14 @@ async fn offer_bit4id(ui: &Rc<Ui>) -> Result<()> {
         .add_toast(adw::Toast::new(tr("The Bit4id driver is ready")));
     ui.show_identities(); // it may say that a driver is missing
     Ok(())
+}
+
+/// The logo, or nothing where GTK cannot read SVG images.
+fn logo() -> Option<gdk::Texture> {
+    let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_static(shortcut::ICON));
+    // Twice the size it is shown at, for sharp screens.
+    let logo = Pixbuf::from_stream_at_scale(&stream, 256, 256, true, gio::Cancellable::NONE);
+    Some(gdk::Texture::for_pixbuf(&logo.ok()?))
 }
 
 fn boxed_list() -> gtk::ListBox {
