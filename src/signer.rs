@@ -3,6 +3,7 @@ use crate::translate::{tr, tr_with};
 use openssl::{
     asn1::Asn1Time,
     cms::{CMSOptions, CmsContentInfo},
+    error::ErrorStack,
     nid::Nid,
     pkcs12::Pkcs12,
     pkey::{PKey, Private},
@@ -69,6 +70,27 @@ impl Signer {
         )?;
         Ok(cms.to_der()?)
     }
+}
+
+/// Signs documents one after another, with a result for each. A document that cannot be signed is
+/// skipped, but a failing key is not tried again: repeating a refused PIN blocks the card.
+pub fn sign_each<T>(
+    documents: &[T],
+    mut sign: impl FnMut(&T) -> Result<Vec<u8>>,
+) -> Vec<Result<Vec<u8>>> {
+    let mut key_failed = false;
+    documents
+        .iter()
+        .map(|document| {
+            if key_failed {
+                return Err(tr("Not tried, as the key failed on an earlier document").into());
+            }
+            let signed = sign(document);
+            // Only OpenSSL, which holds the key, reports errors of this type.
+            key_failed = matches!(&signed, Err(e) if e.is::<ErrorStack>());
+            signed
+        })
+        .collect()
 }
 
 /// Why the certificate cannot sign right now, if so.

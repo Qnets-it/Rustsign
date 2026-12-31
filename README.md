@@ -20,6 +20,7 @@
 - 🖼️ **Your own image** in the stamp, such as a logo or a handwritten signature
 - 📎 **Signs any file**, not only PDFs
 - 🌍 **In your language**: English, Italian or German, like your system
+- 📚 **Signs many at once**: open several files, enter the PIN once, and choose a folder for the signed copies
 - 🔑 **No card?** Use a `.p12` certificate file
 
 | Format | Works on | You get |

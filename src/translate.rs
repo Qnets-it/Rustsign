@@ -48,22 +48,20 @@ pub const TEXTS: &[[&str; 3]] = &[
     ["Your name", "Il tuo nome", "Ihr Name"],
     // The window
     ["Open…", "Apri…", "Öffnen…"],
-    ["Open a document", "Apri un documento", "Dokument öffnen"],
+    ["Open documents", "Apri documenti", "Dokumente öffnen"],
     [
-        "Choose a document…",
-        "Scegli un documento…",
-        "Dokument auswählen…",
+        "Choose documents…",
+        "Scegli documenti…",
+        "Dokumente auswählen…",
     ],
+    ["Sign documents", "Firma documenti", "Dokumente signieren"],
     [
-        "Sign a document",
-        "Firma un documento",
-        "Dokument signieren",
+        "Drop one or more files here, or choose them from your computer.",
+        "Trascina qui uno o più file, o sceglili dal computer.",
+        "Ziehen Sie eine oder mehrere Dateien hierher oder wählen Sie sie von Ihrem Computer.",
     ],
-    [
-        "Drop a file here, or choose one from your computer.",
-        "Trascina qui un file, o scegline uno dal computer.",
-        "Ziehen Sie eine Datei hierher oder wählen Sie eine von Ihrem Computer.",
-    ],
+    ["Document", "Documento", "Dokument"],
+    ["{} documents", "{} documenti", "{} Dokumente"],
     [
         "The signed copy is saved as a .p7m file, with the original inside.",
         "La copia firmata viene salvata come file .p7m, con l'originale all'interno.",
@@ -74,9 +72,9 @@ pub const TEXTS: &[[&str; 3]] = &[
     ["P7M file", "File P7M", "P7M-Datei"],
     ["Signature", "Firma", "Signatur"],
     [
-        "Drag the signature to move it, or its corner to resize it.",
-        "Trascina la firma per spostarla, o il suo angolo per ridimensionarla.",
-        "Ziehen Sie die Signatur, um sie zu verschieben, oder ihre Ecke, um die Größe zu ändern.",
+        "Drag the signature to move it, or its corner to resize it. With several documents it changes in all of them.",
+        "Trascina la firma per spostarla, o il suo angolo per ridimensionarla. Con più documenti cambia in tutti.",
+        "Ziehen Sie die Signatur, um sie zu verschieben, oder ihre Ecke, um die Größe zu ändern. Bei mehreren Dokumenten ändert sie sich in allen.",
     ],
     ["Page", "Pagina", "Seite"],
     ["Size (%)", "Dimensione (%)", "Größe (%)"],
@@ -111,6 +109,11 @@ pub const TEXTS: &[[&str; 3]] = &[
     ["Card PIN", "PIN della carta", "Karten-PIN"],
     ["Sign", "Firma", "Signieren"],
     ["Sign as {}", "Firma come {}", "Als {} signieren"],
+    [
+        "Sign {} documents",
+        "Firma {} documenti",
+        "{} Dokumente signieren",
+    ],
     ["Signing…", "Firma in corso…", "Wird signiert…"],
     [
         "Insert your card or USB token",
@@ -176,6 +179,26 @@ pub const TEXTS: &[[&str; 3]] = &[
     ],
     ["{}-signed.pdf", "{}-firmato.pdf", "{}-signiert.pdf"],
     ["Saved {}", "{} salvato", "{} gespeichert"],
+    [
+        "Choose a folder for the signed documents",
+        "Scegli una cartella per i documenti firmati",
+        "Ordner für die signierten Dokumente auswählen",
+    ],
+    [
+        "Saved {} documents in {}",
+        "{} documenti salvati in {}",
+        "{} Dokumente gespeichert in {}",
+    ],
+    [
+        "Saved {} of {} documents. These did not work:",
+        "Salvati {} documenti su {}. Questi non hanno funzionato:",
+        "{} von {} Dokumenten gespeichert. Diese haben nicht geklappt:",
+    ],
+    [
+        "Not tried, as the key failed on an earlier document",
+        "Non tentato, perché la chiave ha dato errore su un documento precedente",
+        "Nicht versucht, da der Schlüssel bei einem früheren Dokument versagt hat",
+    ],
     // Questions at the first start
     ["No thanks", "No, grazie", "Nein, danke"],
     [

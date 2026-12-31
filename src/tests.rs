@@ -2,14 +2,15 @@ use crate::{
     bit4id,
     pades::{self, Placement},
     reader, shortcut,
-    signer::{Signer, common_name},
-    token, translate,
+    signer::{Signer, common_name, sign_each},
+    token, translate, ui,
 };
 use gtk4::glib::DateTime;
 use lopdf::{Document, Object, Stream, dictionary};
 use openssl::{
-    asn1::Asn1Time, bn::BigNum, cms::CMSOptions, cms::CmsContentInfo, hash::MessageDigest,
-    nid::Nid, pkcs12::Pkcs12, pkey::PKey, rsa::Rsa, x509::extension::KeyUsage, x509::*,
+    asn1::Asn1Time, bn::BigNum, cms::CMSOptions, cms::CmsContentInfo, error::ErrorStack,
+    hash::MessageDigest, nid::Nid, pkcs12::Pkcs12, pkey::PKey, rsa::Rsa, x509::extension::KeyUsage,
+    x509::*,
 };
 use std::{ffi::CString, fs, path::Path, process::Command};
 
@@ -374,7 +375,7 @@ fn shortcut_starts_the_appimage() {
         args[0].to_str().unwrap().replace("%%", "%"),
         app.to_str().unwrap()
     );
-    assert_eq!(args[1], "%f");
+    assert_eq!(args[1], "%F");
     assert!(
         dir.join("icons/hicolor/scalable/apps/network.qnets.OpenTrueSign.svg")
             .exists()
@@ -467,4 +468,46 @@ fn reads_certificates_of_a_hesitant_driver() {
     });
     assert_eq!(found.unwrap(), [1, 2]);
     assert!(token::read_all(|| Err::<Vec<()>, _>("no card".into())).is_err());
+}
+
+#[test]
+fn a_bad_document_does_not_stop_the_others() {
+    let s = signer(2048, 1, 10);
+    let signed = sign_each(&[pdf(0), b"not a pdf".to_vec(), pdf(90)], |data| {
+        let at = Placement::default();
+        pades::sign(data, &s, at, None, &DateTime::now_local().unwrap())
+    });
+    assert_eq!(signed.len(), 3);
+    assert_eq!(verify_pdf(signed[0].as_ref().unwrap()), [true]);
+    assert!(signed[1].is_err());
+    assert_eq!(verify_pdf(signed[2].as_ref().unwrap()), [true]);
+}
+
+/// Every try with a PIN the key refuses brings the card closer to being blocked.
+#[test]
+fn a_failing_key_is_not_tried_again() {
+    let mut tries = 0;
+    let signed = sign_each(&[1, 2, 3], |n| {
+        tries += 1;
+        if *n == 2 {
+            return Err(ErrorStack::get().into());
+        }
+        Ok(vec![])
+    });
+    assert_eq!(tries, 2);
+    assert!(signed[0].is_ok() && signed[1].is_err() && signed[2].is_err());
+}
+
+#[test]
+fn bulk_names_never_overwrite() {
+    let free = |original, pades, taken: &[&str]| {
+        ui::free_name(original, pades, |name| taken.contains(&name))
+    };
+    assert_eq!(free("a.pdf", true, &[]), "a-signed.pdf");
+    assert_eq!(
+        free("a.pdf", true, &["a-signed.pdf", "a (2)-signed.pdf"]),
+        "a (3)-signed.pdf"
+    );
+    assert_eq!(free("a.docx", false, &["a.docx.p7m"]), "a (2).docx.p7m");
+    assert_eq!(free("README", false, &["README.p7m"]), "README (2).p7m");
 }

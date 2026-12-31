@@ -17,11 +17,9 @@ fn main() -> glib::ExitCode {
         .application_id("network.qnets.OpenTrueSign")
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
-    app.connect_activate(|app| ui::open(app, None));
+    app.connect_activate(|app| ui::open(app, vec![]));
     app.connect_open(|app, files, _| {
-        for file in files {
-            ui::open(app, Some(file.clone()));
-        }
+        ui::open(app, files.to_vec());
     });
     app.run()
 }

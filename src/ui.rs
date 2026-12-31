@@ -4,7 +4,7 @@ use crate::{
     reader,
     settings::{self, Question},
     shortcut,
-    signer::{Result, Signer, check_certificate, common_name},
+    signer::{Result, Signer, check_certificate, common_name, sign_each},
     token,
     translate::{tr, tr_with},
 };
@@ -45,12 +45,17 @@ impl Identity {
     }
 }
 
-struct State {
-    /// The bytes read when the file was opened, so what is previewed is what gets signed.
-    file: Option<(gio::File, glib::Bytes)>,
+struct Document {
+    file: gio::File,
+    /// Read when the file was opened, so what is previewed is what gets signed.
+    data: glib::Bytes,
     pdf: Option<poppler::Document>,
-    /// Where to sign, one signature each. Never empty.
+    /// Where to sign, one signature each. Never empty, and as many in every document.
     stamps: Vec<Placement>,
+}
+
+struct State {
+    documents: Vec<Document>,
     /// The stamp that the page and size rows are about. Its page is the one shown.
     current: usize,
     /// Goes in every stamp.
@@ -64,9 +69,7 @@ struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            file: None,
-            pdf: None,
-            stamps: vec![Placement::default()],
+            documents: vec![],
             current: 0,
             image: Pixbuf::from_file(settings::stamp_image()).ok(),
             identities: vec![],
@@ -77,8 +80,12 @@ impl Default for State {
 }
 
 impl State {
-    fn stamp(&mut self) -> &mut Placement {
-        &mut self.stamps[self.current]
+    /// The current stamp in each document.
+    fn current_stamps(&mut self) -> impl Iterator<Item = &mut Placement> {
+        let current = self.current;
+        self.documents
+            .iter_mut()
+            .map(move |d| &mut d.stamps[current])
     }
 }
 
@@ -99,6 +106,8 @@ struct Ui {
     file_page: adw::StatusPage,
     preview: gtk::DrawingArea,
     side: gtk::Box,
+    /// Chooses which of several documents is shown.
+    shown: adw::ComboRow,
     format: adw::ComboRow,
     page: adw::SpinRow,
     /// In percent.
@@ -119,7 +128,7 @@ struct Ui {
     state: RefCell<State>,
 }
 
-pub fn open(app: &adw::Application, file: Option<gio::File>) {
+pub fn open(app: &adw::Application, files: Vec<gio::File>) {
     let sign_label = gtk::Label::builder()
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(28)
@@ -145,6 +154,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
             .build(),
         preview: gtk::DrawingArea::new(),
         side: gtk::Box::new(gtk::Orientation::Vertical, 24),
+        shown: adw::ComboRow::builder().title(tr("Document")).build(),
         format: adw::ComboRow::builder()
             .title(tr("Save as"))
             .model(&gtk::StringList::new(&["PDF", tr("P7M file")]))
@@ -188,13 +198,15 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
 
     let open = gtk::Button::with_label(tr("Open…"));
     let open_first = gtk::Button::builder()
-        .label(tr("Choose a document…"))
+        .label(tr("Choose documents…"))
         .halign(gtk::Align::Center)
         .css_classes(["suggested-action", "pill"])
         .build();
     let start = adw::StatusPage::builder()
-        .title(tr("Sign a document"))
-        .description(tr("Drop a file here, or choose one from your computer."))
+        .title(tr("Sign documents"))
+        .description(tr(
+            "Drop one or more files here, or choose them from your computer.",
+        ))
         .child(&open_first)
         .build();
     start.set_paintable(logo().as_ref());
@@ -213,6 +225,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     let look = adw::PreferencesGroup::builder()
         .title(tr("Signature"))
         .build();
+    look.add(&ui.shown);
     look.add(&ui.format);
     look.add(&ui.page);
     look.add(&ui.size);
@@ -222,7 +235,7 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         .bind_property("sensitive", &look, "description")
         .transform_to(|_, on: bool| {
             Some(if on {
-                tr("Drag the signature to move it, or its corner to resize it.")
+                tr("Drag the signature to move it, or its corner to resize it. With several documents it changes in all of them.")
             } else {
                 ""
             })
@@ -287,30 +300,33 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
 
     for button in [&open, &open_first] {
         on_click(button, &ui, async |ui| {
-            if let Some(file) = choose(&ui, tr("Open a document"), None).await {
-                ui.load(file).await?;
-            }
-            Ok(())
+            let dialog = gtk::FileDialog::builder()
+                .title(tr("Open documents"))
+                .build();
+            let Ok(files) = dialog.open_multiple_future(Some(&ui.window)).await else {
+                return Ok(());
+            };
+            ui.load(files.iter().flatten().collect()).await
         });
     }
     on_click(&pkcs12, &ui, Ui::add_file_identity);
     on_click(&choose_image, &ui, Ui::choose_image);
     on_click(&ui.remove_image, &ui, Ui::remove_image);
     on_click(&ui.sign, &ui, Ui::sign);
-    let drop = gtk::DropTarget::new(gio::File::static_type(), gdk::DragAction::COPY);
+    let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     drop.connect_drop(glib::clone!(
         #[weak]
         ui,
         #[upgrade_or]
         false,
         move |_, value, _, _| {
-            let Ok(file) = value.get::<gio::File>() else {
+            let Ok(files) = value.get::<gdk::FileList>() else {
                 return false;
             };
             if ui.busy.get() {
                 return false;
             }
-            run(&ui, async move |ui| ui.load(file).await);
+            run(&ui, async move |ui| ui.load(files.files()).await);
             true
         }
     ));
@@ -337,8 +353,11 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
             let page = page.value() as u32;
             let current = {
                 let mut state = ui.state.borrow_mut();
-                state.stamp().page = page;
-                state.current
+                let current = state.current;
+                if let Some(document) = state.documents.get_mut(ui.shown_index()) {
+                    document.stamps[current].page = page;
+                }
+                current
             };
             if let Some(row) = ui
                 .stamps
@@ -359,9 +378,16 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
         #[weak]
         ui,
         move |size| {
-            ui.state.borrow_mut().stamp().size = size.value() / 100.0;
+            for stamp in ui.state.borrow_mut().current_stamps() {
+                stamp.size = size.value() / 100.0;
+            }
             ui.preview.queue_draw();
         }
+    ));
+    ui.shown.connect_selected_notify(glib::clone!(
+        #[weak]
+        ui,
+        move |_| ui.show_document()
     ));
     ui.format.connect_selected_notify(glib::clone!(
         #[weak]
@@ -395,8 +421,8 @@ pub fn open(app: &adw::Application, file: Option<gio::File>) {
     ui.show_identities();
     ui.refresh();
     ui.window.present();
-    if let Some(file) = file {
-        run(&ui, async move |ui| ui.load(file).await);
+    if !files.is_empty() {
+        run(&ui, async move |ui| ui.load(files).await);
     }
     watch_for_card(&ui);
     if app.windows().len() == 1 {
@@ -554,19 +580,43 @@ fn run(ui: &Rc<Ui>, action: impl AsyncFnOnce(Rc<Ui>) -> Result<()> + 'static) {
     });
 }
 
-async fn choose(ui: &Ui, title: &str, patterns: Option<&[&str]>) -> Option<gio::File> {
-    let dialog = gtk::FileDialog::builder().title(title).build();
-    if let Some(patterns) = patterns {
-        let filter = gtk::FileFilter::new();
-        patterns.iter().for_each(|p| filter.add_pattern(p));
-        dialog.set_default_filter(Some(&filter));
-    }
+async fn choose(ui: &Ui, title: &str, patterns: &[&str]) -> Option<gio::File> {
+    let filter = gtk::FileFilter::new();
+    patterns.iter().for_each(|p| filter.add_pattern(p));
+    let dialog = gtk::FileDialog::builder()
+        .title(title)
+        .default_filter(&filter)
+        .build();
     dialog.open_future(Some(&ui.window)).await.ok()
 }
 
 fn name(file: &gio::File) -> String {
     file.basename()
         .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn signed_name(original: &str, pades: bool) -> String {
+    if pades {
+        let stem = original.strip_suffix(".pdf").unwrap_or(original);
+        tr_with("{}-signed.pdf", stem)
+    } else {
+        format!("{original}.p7m")
+    }
+}
+
+/// A name for the signed copy that is not taken yet, numbering it if needed.
+pub fn free_name(original: &str, pades: bool, taken: impl Fn(&str) -> bool) -> String {
+    let (stem, extension) = match original.rfind('.') {
+        Some(dot) => original.split_at(dot),
+        None => (original, ""),
+    };
+    let mut name = signed_name(original, pades);
+    let mut number = 2;
+    while taken(&name) {
+        name = signed_name(&format!("{stem} ({number}){extension}"), pades);
+        number += 1;
+    }
+    name
 }
 
 /// "Issued by … · valid until …", or why the certificate cannot be used.
@@ -612,39 +662,81 @@ impl Ui {
         dialog.present(Some(&self.window));
     }
 
-    async fn load(self: Rc<Self>, file: gio::File) -> Result<()> {
-        let bytes = file.load_bytes_future().await?.0;
-        let pdf = poppler::Document::from_bytes(&bytes, None).ok();
-        let pages = pdf.as_ref().map_or(1, |d| d.n_pages());
-        let name = name(&file);
+    /// Replaces the open documents, all of them or none.
+    async fn load(self: Rc<Self>, files: Vec<gio::File>) -> Result<()> {
+        let size = self.size.value() / 100.0;
+        let mut documents = Vec::new();
+        for file in files {
+            let data = file
+                .load_bytes_future()
+                .await
+                .map_err(|e| format!("{}: {e}", name(&file)))?
+                .0;
+            let pdf = poppler::Document::from_bytes(&data, None).ok();
+            let pages = pdf.as_ref().map_or(1, |d| d.n_pages());
+            let height = pdf
+                .as_ref()
+                .and_then(|d| d.page(pages - 1))
+                .map_or(0.0, |p| p.size().1);
+            documents.push(Document {
+                file,
+                data,
+                pdf,
+                stamps: vec![Placement {
+                    page: pages as u32,
+                    x: 36.0,
+                    y: height - STAMP_HEIGHT * size - 36.0,
+                    size,
+                }],
+            });
+        }
+        if documents.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<_> = documents.iter().map(|d| name(&d.file)).collect();
+        let title = match &names[..] {
+            [name] => name.clone(),
+            _ => tr_with("{} documents", names.len()),
+        };
         self.window
-            .set_title(Some(&format!("{name} - OpenTrueSign")));
-        self.title.set_subtitle(&name);
-        self.file_page.set_title(&glib::markup_escape_text(&name));
-        self.format.set_selected(if pdf.is_some() { 0 } else { 1 });
-        self.document
-            .set_visible_child_name(if pdf.is_some() { "pdf" } else { "file" });
-        let height = pdf
-            .as_ref()
-            .and_then(|d| d.page(pages - 1))
-            .map_or(0.0, |p| p.size().1);
+            .set_title(Some(&format!("{title} - OpenTrueSign")));
+        self.title.set_subtitle(&title);
+        let any_pdf = documents.iter().any(|d| d.pdf.is_some());
+        self.format.set_selected(if any_pdf { 0 } else { 1 });
+        self.shown.set_visible(names.len() > 1);
         {
             let mut state = self.state.borrow_mut();
-            let size = state.stamp().size;
-            state.stamps = vec![Placement {
-                page: pages as u32,
-                x: 36.0,
-                y: height - STAMP_HEIGHT * size - 36.0,
-                size,
-            }];
+            state.documents = documents;
             state.current = 0;
-            state.pdf = pdf;
-            state.file = Some((file, bytes));
         }
-        self.page.set_range(1.0, pages.into());
-        self.page.set_value(pages.into());
-        self.show_stamps();
+        let names: Vec<_> = names.iter().map(String::as_str).collect();
+        self.shown.set_model(Some(&gtk::StringList::new(&names)));
+        self.show_document();
         Ok(())
+    }
+
+    fn shown_index(&self) -> usize {
+        self.shown.selected() as usize
+    }
+
+    fn show_document(self: &Rc<Self>) {
+        let (name, at, pages) = {
+            let state = self.state.borrow();
+            let Some(document) = state.documents.get(self.shown_index()) else {
+                return;
+            };
+            let pages = document.pdf.as_ref().map(|d| d.n_pages());
+            (name(&document.file), document.stamps[state.current], pages)
+        };
+        self.file_page.set_title(&glib::markup_escape_text(&name));
+        self.document
+            .set_visible_child_name(if pages.is_some() { "pdf" } else { "file" });
+        // Changing the range may move the page, so the document's own comes after.
+        self.page.set_range(1.0, pages.unwrap_or(1).into());
+        self.page.set_value(at.page.into());
+        self.size.set_value(at.size * 100.0);
+        self.show_stamps();
+        self.refresh();
     }
 
     /// Replaces the cards in the list with those inserted now.
@@ -679,12 +771,7 @@ impl Ui {
 
     /// Unlocks a certificate file right away, as its owner is unreadable before that.
     async fn add_file_identity(self: Rc<Self>) -> Result<()> {
-        let Some(file) = choose(
-            &self,
-            tr("Choose a certificate file"),
-            Some(&["*.p12", "*.pfx"]),
-        )
-        .await
+        let Some(file) = choose(&self, tr("Choose a certificate file"), &["*.p12", "*.pfx"]).await
         else {
             return Ok(());
         };
@@ -803,7 +890,7 @@ impl Ui {
     /// Keeps a copy of the image, scaled down to what is still sharp in a large stamp on paper.
     async fn choose_image(self: Rc<Self>) -> Result<()> {
         let patterns = ["*.png", "*.jpg", "*.jpeg", "*.PNG", "*.JPG", "*.JPEG"];
-        let Some(file) = choose(&self, tr("Choose an image"), Some(&patterns)).await else {
+        let Some(file) = choose(&self, tr("Choose an image"), &patterns).await else {
             return Ok(());
         };
         let bytes = file.load_bytes_future().await?.0;
@@ -827,22 +914,26 @@ impl Ui {
         }
     }
 
-    /// Adds a stamp in the first free place above the current one, or else below it.
+    /// Adds a stamp to every document, in the first free place above the current one, or else
+    /// below it.
     fn add_stamp(self: &Rc<Self>) {
         {
             let mut state = self.state.borrow_mut();
-            let mut at = *state.stamp();
-            let step = STAMP_HEIGHT * at.size + 12.0;
-            let above = (1..50).map(|n| at.y - step * f64::from(n));
-            let below = (1..50).map(|n| at.y + step * f64::from(n));
-            let mut places = above.take_while(|y| *y >= 0.0).chain(below);
-            let free = |y: &f64| {
-                let mut others = state.stamps.iter();
-                !others.any(|other| other.page == at.page && (other.y - y).abs() < step / 2.0)
-            };
-            at.y = places.find(free).unwrap_or(at.y);
-            state.stamps.push(at);
-            state.current = state.stamps.len() - 1;
+            let state = &mut *state;
+            for document in &mut state.documents {
+                let mut at = document.stamps[state.current];
+                let step = STAMP_HEIGHT * at.size + 12.0;
+                let above = (1..50).map(|n| at.y - step * f64::from(n));
+                let below = (1..50).map(|n| at.y + step * f64::from(n));
+                let mut places = above.take_while(|y| *y >= 0.0).chain(below);
+                let free = |y: &f64| {
+                    let mut others = document.stamps.iter();
+                    !others.any(|other| other.page == at.page && (other.y - y).abs() < step / 2.0)
+                };
+                at.y = places.find(free).unwrap_or(at.y);
+                document.stamps.push(at);
+            }
+            state.current = state.documents.first().map_or(0, |d| d.stamps.len() - 1);
         }
         self.show_stamps();
         self.preview.queue_draw();
@@ -852,7 +943,10 @@ impl Ui {
         let at = {
             let mut state = self.state.borrow_mut();
             state.current = index;
-            *state.stamp()
+            let Some(document) = state.documents.get(self.shown_index()) else {
+                return;
+            };
+            document.stamps[index]
         };
         self.page.set_value(at.page.into());
         self.size.set_value(at.size * 100.0);
@@ -865,7 +959,9 @@ impl Ui {
         }
         let (stamps, current) = {
             let state = self.state.borrow();
-            (state.stamps.clone(), state.current)
+            let shown = state.documents.get(self.shown_index());
+            let stamps = shown.map_or(vec![], |d| d.stamps.clone());
+            (stamps, state.current)
         };
         self.stamps.set_visible(stamps.len() > 1);
         let mut group: Option<gtk::CheckButton> = None;
@@ -900,8 +996,11 @@ impl Ui {
                 move |_| {
                     let current = {
                         let mut state = ui.state.borrow_mut();
-                        state.stamps.remove(i);
-                        if state.current > i || state.current == state.stamps.len() {
+                        for document in &mut state.documents {
+                            document.stamps.remove(i);
+                        }
+                        let left = state.documents.first().map_or(0, |d| d.stamps.len());
+                        if state.current > i || state.current == left {
                             state.current -= 1;
                         }
                         state.current
@@ -924,23 +1023,26 @@ impl Ui {
 
     fn refresh(&self) {
         let state = self.state.borrow();
-        let is_pdf = state.pdf.is_some();
+        let shown = state.documents.get(self.shown_index());
+        let is_pdf = shown.is_some_and(|d| d.pdf.is_some());
+        let any_pdf = state.documents.iter().any(|d| d.pdf.is_some());
         let card = state.selected.as_ref().is_some_and(Identity::is_card);
-        self.format.set_sensitive(is_pdf);
+        self.format.set_sensitive(any_pdf);
         for row in [&self.page, &self.size] {
             row.set_sensitive(is_pdf && self.signs_pdf());
         }
-        self.image.set_sensitive(is_pdf && self.signs_pdf());
+        self.image.set_sensitive(any_pdf && self.signs_pdf());
         self.remove_image.set_visible(state.image.is_some());
         self.stamps.set_sensitive(is_pdf && self.signs_pdf());
         self.add_stamp.set_visible(is_pdf && self.signs_pdf());
         self.pin_list.set_visible(card);
         self.sign_label.set_text(&match &state.selected {
+            _ if state.documents.len() > 1 => tr_with("Sign {} documents", state.documents.len()),
             Some(identity) => tr_with("Sign as {}", identity.name()),
             None => tr("Sign").into(),
         });
         self.sign.set_sensitive(
-            state.file.is_some()
+            !state.documents.is_empty()
                 && state.selected.is_some()
                 && !(card && self.pin.text().is_empty()),
         );
@@ -952,6 +1054,8 @@ impl Ui {
         let page = self
             .state
             .borrow()
+            .documents
+            .get(self.shown_index())?
             .pdf
             .as_ref()?
             .page(self.page.value() as i32 - 1)?;
@@ -993,9 +1097,10 @@ impl Ui {
         // The current stamp first, as it is drawn on top.
         let (current, found) = {
             let state = self.state.borrow();
-            let shown = state.stamps[state.current];
+            let stamps = &state.documents[self.shown_index()].stamps;
+            let shown = stamps[state.current];
             let found = grab(&shown).map(|drag| (state.current, drag)).or_else(|| {
-                let on_page = state.stamps.iter().enumerate();
+                let on_page = stamps.iter().enumerate();
                 on_page
                     .filter(|(_, at)| at.page == shown.page)
                     .find_map(|(i, at)| Some((i, grab(at)?)))
@@ -1018,15 +1123,21 @@ impl Ui {
         };
         let (px, py) = ((x - left) / scale, (y - top) / scale);
         let (w, h) = page.size();
-        let at = self.state.borrow_mut().stamp().fit(w, h);
+        let at = {
+            let state = self.state.borrow();
+            state.documents[self.shown_index()].stamps[state.current].fit(w, h)
+        };
         match drag {
             Drag::Move(dx, dy) => {
                 let to = Placement {
                     x: px - dx,
                     y: py - dy,
                     ..at
-                };
-                *self.state.borrow_mut().stamp() = to.fit(w, h);
+                }
+                .fit(w, h);
+                for stamp in self.state.borrow_mut().current_stamps() {
+                    (stamp.x, stamp.y) = (to.x, to.y);
+                }
                 self.preview.queue_draw();
             }
             Drag::Resize => {
@@ -1059,8 +1170,9 @@ impl Ui {
         cr.restore()?;
         if self.signs_pdf() {
             let state = self.state.borrow();
-            let shown = state.stamps[state.current];
-            let others = state.stamps.iter().enumerate();
+            let stamps = &state.documents[self.shown_index()].stamps;
+            let shown = stamps[state.current];
+            let others = stamps.iter().enumerate();
             for (_, at) in others.filter(|(i, at)| *i != state.current && at.page == shown.page) {
                 self.draw_stamp(cr, &state, at.fit(w, h), None)?;
             }
@@ -1132,30 +1244,38 @@ impl Ui {
     }
 
     async fn sign(self: Rc<Self>) -> Result<()> {
-        let pades = self.signs_pdf();
         let pin = self.pin.text();
-        let (source, data, stamps, image, identity) = {
+        // Name, content and, for a signed PDF, where its stamps go.
+        let (jobs, first, image, identity) = {
             let state = self.state.borrow();
-            let (file, data) = state.file.clone().ok_or(tr("Open a document first"))?;
-            let stamps = state.stamps.clone();
+            let jobs: Vec<_> = state
+                .documents
+                .iter()
+                .map(|d| {
+                    let pades = d.pdf.is_some() && self.signs_pdf();
+                    let stamps = pades.then(|| d.stamps.clone());
+                    (name(&d.file), d.data.clone(), stamps)
+                })
+                .collect();
+            let first = state.documents.first().ok_or(tr("Open a document first"))?;
             let identity = state.selected.clone().ok_or(tr("Choose who signs first"))?;
             let image = state.image.as_ref().map(pdf_image);
-            (file, data, stamps, image, identity)
+            (jobs, first.file.clone(), image, identity)
         };
 
-        let original = name(&source);
-        let suggested = if pades {
-            let stem = original.strip_suffix(".pdf").unwrap_or(&original);
-            tr_with("{}-signed.pdf", stem)
+        let bulk = jobs.len() > 1;
+        let dialog = gtk::FileDialog::new();
+        dialog.set_initial_folder(first.parent().as_ref());
+        // The file to save to, or the folder for several.
+        let target = if bulk {
+            dialog.set_title(tr("Choose a folder for the signed documents"));
+            dialog.select_folder_future(Some(&self.window)).await
         } else {
-            format!("{original}.p7m")
+            dialog.set_title(tr("Save the signed document"));
+            dialog.set_initial_name(Some(&signed_name(&jobs[0].0, jobs[0].2.is_some())));
+            dialog.save_future(Some(&self.window)).await
         };
-        let dialog = gtk::FileDialog::builder()
-            .title(tr("Save the signed document"))
-            .initial_name(suggested)
-            .build();
-        dialog.set_initial_folder(source.parent().as_ref());
-        let Ok(target) = dialog.save_future(Some(&self.window)).await else {
+        let Ok(target) = target else {
             return Ok(());
         };
 
@@ -1163,37 +1283,73 @@ impl Ui {
         self.pin.set_text("");
         self.sign_label.set_text(tr("Signing…"));
         let is_card = identity.is_card();
-        let signed = gio::spawn_blocking(move || {
+        let (jobs, signed) = gio::spawn_blocking(move || {
             let sign = |signer: &Signer| {
-                if pades {
-                    pades::sign_all(
-                        &data,
+                Ok(sign_each(&jobs, |(_, data, stamps)| match stamps {
+                    Some(stamps) => pades::sign_all(
+                        data,
                         signer,
-                        &stamps,
+                        stamps,
                         image.as_ref(),
                         &glib::DateTime::now_local()?,
-                    )
-                } else {
-                    signer.sign_enveloped(&data)
-                }
+                    ),
+                    None => signer.sign_enveloped(data),
+                }))
             };
-            match &identity {
+            let signed = match &identity {
                 Identity::Card(card) => token::unlock(card, &pin, sign),
                 Identity::File(signer) => sign(signer),
-            }
+            };
+            (jobs, signed)
         })
         .await
         .map_err(|_| tr("Signing failed unexpectedly"))?;
-        if signed.is_err() && is_card {
+        let failed = signed
+            .as_ref()
+            .map_or(true, |s| s.iter().any(Result::is_err));
+        if failed && is_card {
             self.find_cards().await; // it may have been taken out
         }
-        target
-            .replace_contents_future(signed?, None, false, gio::FileCreateFlags::NONE)
-            .await
-            .map_err(|(_, e)| e)?;
-        let toast = adw::Toast::new(&tr_with("Saved {}", name(&target)));
+
+        let mut problems = Vec::new();
+        for ((original, _, stamps), signed) in jobs.iter().zip(signed?) {
+            let file = if bulk {
+                target.child(free_name(original, stamps.is_some(), |name| {
+                    target.child(name).query_exists(gio::Cancellable::NONE)
+                }))
+            } else {
+                target.clone()
+            };
+            if let Err(e) = save(&file, signed).await {
+                if !bulk {
+                    return Err(e);
+                }
+                problems.push(format!("{original}: {e}"));
+            }
+        }
+        let saved = jobs.len() - problems.len();
+        if !problems.is_empty() {
+            let summary = tr_with("Saved {} of {} documents. These did not work:", saved).replacen(
+                "{}",
+                &jobs.len().to_string(),
+                1,
+            );
+            return Err(format!("{summary}\n\n{}", problems.join("\n")).into());
+        }
+        let toast = adw::Toast::new(&if bulk {
+            tr_with("Saved {} documents in {}", saved).replacen("{}", &name(&target), 1)
+        } else {
+            tr_with("Saved {}", name(&target))
+        });
         toast.set_use_markup(false);
         self.toasts.add_toast(toast);
         Ok(())
     }
+}
+
+async fn save(file: &gio::File, signed: Result<Vec<u8>>) -> Result<()> {
+    file.replace_contents_future(signed?, None, false, gio::FileCreateFlags::NONE)
+        .await
+        .map_err(|(_, e)| e)?;
+    Ok(())
 }
