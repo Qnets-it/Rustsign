@@ -3,7 +3,7 @@ use gtk4::glib;
 use std::{fs, path::PathBuf};
 
 pub fn dir() -> PathBuf {
-    glib::user_config_dir().join("opentruesign")
+    glib::user_config_dir().join("rustsign")
 }
 
 /// The image that goes in the stamp, if the user chose one.

@@ -34,9 +34,9 @@ chmod +x "$work/linuxdeploy"
 export APPIMAGE_EXTRACT_AND_RUN=1 # containers have no FUSE
 export LDAI_OUTPUT="$out"
 "$work/linuxdeploy" --appdir "$app" --output appimage \
-    --executable target/release/opentruesign \
+    --executable target/release/rustsign \
     --library "$svg" \
     --deploy-deps-only "$app/usr/lib/ossl-modules/pkcs11.so" \
-    --desktop-file "$here/network.qnets.OpenTrueSign.desktop" \
-    --icon-file "$here/network.qnets.OpenTrueSign.svg" \
+    --desktop-file "$here/network.qnets.Rustsign.desktop" \
+    --icon-file "$here/network.qnets.Rustsign.svg" \
     --custom-apprun "$here/AppRun"

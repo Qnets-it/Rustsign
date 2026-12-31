@@ -314,7 +314,7 @@ fn signs_with_token() {
 
 #[test]
 fn finds_drivers_makers_first() {
-    let dir = std::env::temp_dir().join(format!("opentruesign-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustsign-{}", std::process::id()));
     fs::create_dir_all(dir.join("pkcs11")).unwrap();
     let dir = dir.canonicalize().unwrap();
     let opensc = dir.join("pkcs11/opensc-pkcs11.so");
@@ -330,7 +330,7 @@ fn finds_drivers_makers_first() {
 /// With a stand-in for the system's library: two readers, the second with the given state.
 #[test]
 fn notices_a_silent_card() {
-    let dir = std::env::temp_dir().join(format!("opentruesign-reader-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustsign-reader-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
     let source = dir.join("pcsc.c");
     fs::write(
@@ -361,11 +361,11 @@ fn notices_a_silent_card() {
 
 #[test]
 fn shortcut_starts_the_appimage() {
-    let dir = std::env::temp_dir().join(format!("opentruesign-shortcut-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustsign-shortcut-{}", std::process::id()));
     let app = Path::new(r#"/home/a b/100% "$HOME" `x` \y/Open.AppImage"#);
     shortcut::install_in(&dir, app).unwrap();
     let entry = gtk4::glib::KeyFile::new();
-    let path = dir.join("applications/network.qnets.OpenTrueSign.desktop");
+    let path = dir.join("applications/network.qnets.Rustsign.desktop");
     entry
         .load_from_file(path, gtk4::glib::KeyFileFlags::NONE)
         .unwrap();
@@ -377,7 +377,7 @@ fn shortcut_starts_the_appimage() {
     );
     assert_eq!(args[1], "%F");
     assert!(
-        dir.join("icons/hicolor/scalable/apps/network.qnets.OpenTrueSign.svg")
+        dir.join("icons/hicolor/scalable/apps/network.qnets.Rustsign.svg")
             .exists()
     );
     fs::remove_dir_all(dir).unwrap();
@@ -387,7 +387,7 @@ fn shortcut_starts_the_appimage() {
 #[test]
 #[ignore = "run by check.sh, downloads from Bit4id"]
 fn downloads_the_bit4id_driver() {
-    let dir = std::env::temp_dir().join(format!("opentruesign-bit4id-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rustsign-bit4id-{}", std::process::id()));
     // Twice, as a second download replaces the first.
     for _ in 0..2 {
         bit4id::install(&dir.join("bit4id")).unwrap();

@@ -91,9 +91,9 @@ pub struct Identity {
     driver: PathBuf,
 }
 
-/// Installed drivers, after those listed in `OPENTRUESIGN_DRIVERS` (separated like `PATH`).
+/// Installed drivers, after those listed in `RUSTSIGN_DRIVERS` (separated like `PATH`).
 pub fn drivers() -> Vec<PathBuf> {
-    let listed = std::env::var_os("OPENTRUESIGN_DRIVERS").unwrap_or_default();
+    let listed = std::env::var_os("RUSTSIGN_DRIVERS").unwrap_or_default();
     let mut found: Vec<PathBuf> = std::env::split_paths(&listed)
         .filter(|p| p.is_file())
         .collect();

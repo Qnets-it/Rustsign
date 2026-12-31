@@ -14,7 +14,7 @@ use gtk4::{gio, glib, prelude::*};
 
 fn main() -> glib::ExitCode {
     let app = libadwaita::Application::builder()
-        .application_id("network.qnets.OpenTrueSign")
+        .application_id("network.qnets.Rustsign")
         .flags(gio::ApplicationFlags::HANDLES_OPEN)
         .build();
     app.connect_activate(|app| ui::open(app, vec![]));

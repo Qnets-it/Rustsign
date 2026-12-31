@@ -207,9 +207,9 @@ pub const TEXTS: &[[&str; 3]] = &[
         "Zu den Anwendungen hinzufügen?",
     ],
     [
-        "OpenTrueSign will appear in the applications menu, and as a choice for opening PDFs.",
-        "OpenTrueSign apparirà nel menu delle applicazioni e tra le scelte per aprire i PDF.",
-        "OpenTrueSign erscheint dann im Anwendungsmenü und als Auswahl zum Öffnen von PDFs.",
+        "Rustsign will appear in the applications menu, and as a choice for opening PDFs.",
+        "Rustsign apparirà nel menu delle applicazioni e tra le scelte per aprire i PDF.",
+        "Rustsign erscheint dann im Anwendungsmenü und als Auswahl zum Öffnen von PDFs.",
     ],
     ["Add", "Aggiungi", "Hinzufügen"],
     [
@@ -218,9 +218,9 @@ pub const TEXTS: &[[&str; 3]] = &[
         "Haben Sie eine Karte oder einen Token von Bit4id?",
     ],
     [
-        "Most Italian signature cards need Bit4id's own driver to make legal signatures. OpenTrueSign can download it from Bit4id (2 MB) and keep it in your personal folder.",
-        "Quasi tutte le carte di firma italiane richiedono il driver di Bit4id per apporre firme con valore legale. OpenTrueSign può scaricarlo da Bit4id (2 MB) e conservarlo nella tua cartella personale.",
-        "Die meisten italienischen Signaturkarten brauchen den Treiber von Bit4id für rechtsgültige Signaturen. OpenTrueSign kann ihn von Bit4id herunterladen (2 MB) und in Ihrem persönlichen Ordner ablegen.",
+        "Most Italian signature cards need Bit4id's own driver to make legal signatures. Rustsign can download it from Bit4id (2 MB) and keep it in your personal folder.",
+        "Quasi tutte le carte di firma italiane richiedono il driver di Bit4id per apporre firme con valore legale. Rustsign può scaricarlo da Bit4id (2 MB) e conservarlo nella tua cartella personale.",
+        "Die meisten italienischen Signaturkarten brauchen den Treiber von Bit4id für rechtsgültige Signaturen. Rustsign kann ihn von Bit4id herunterladen (2 MB) und in Ihrem persönlichen Ordner ablegen.",
     ],
     [
         "The driver belongs to Bit4id and is not free software.",

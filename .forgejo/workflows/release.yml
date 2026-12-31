@@ -20,7 +20,7 @@ jobs:
       TOKEN: ${{ github.token }}
       API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
       NAME: ${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}
-      FILE: OpenTrueSign-${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}-x86_64.AppImage
+      FILE: Rustsign-${{ github.ref_type == 'tag' && github.ref_name || 'nightly' }}-x86_64.AppImage
     steps:
       - run: git clone -q --depth 1 --branch "$GITHUB_REF_NAME" "$CLONE_URL" .
       - run: packaging/appimage/build.sh "$FILE"

@@ -1,5 +1,5 @@
 {
-  description = "OpenTrueSign: PAdES and CAdES document signing";
+  description = "Rustsign: PAdES and CAdES document signing";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11";
 
@@ -62,7 +62,7 @@
           # libpcsclite is opened by name at run time
           NIX_LDFLAGS = "-rpath ${pkgs.lib.getLib pkgs.pcsclite}/lib";
           OPENSSL_MODULES = "${pkgs.pkcs11-provider}/lib/ossl-modules";
-          OPENTRUESIGN_DRIVERS = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isx86_64
+          RUSTSIGN_DRIVERS = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isx86_64
             "${bit4id pkgs}/lib/bit4id/libbit4xpki.so:" + "${openscBit4id pkgs}/lib/opensc-pkcs11.so";
           SOFTHSM2_MODULE = "${pkgs.softhsm}/lib/softhsm/libsofthsm2.so";
           # GTK's own file chooser aborts the app without its settings schemas

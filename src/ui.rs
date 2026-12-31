@@ -139,11 +139,11 @@ pub fn open(app: &adw::Application, files: Vec<gio::File>) {
     let ui = Rc::new(Ui {
         window: adw::ApplicationWindow::builder()
             .application(app)
-            .title("OpenTrueSign")
+            .title("Rustsign")
             .default_width(1040)
             .default_height(840)
             .build(),
-        title: adw::WindowTitle::new("OpenTrueSign", ""),
+        title: adw::WindowTitle::new("Rustsign", ""),
         toasts: adw::ToastOverlay::new(),
         document: gtk::Stack::builder().hexpand(true).vexpand(true).build(),
         file_page: adw::StatusPage::builder()
@@ -486,7 +486,7 @@ async fn offer_shortcut(ui: &Ui) -> Result<()> {
                 ui,
                 Question::Shortcut,
                 tr("Add to your applications?"),
-                tr("OpenTrueSign will appear in the applications menu, and as a choice for opening PDFs."),
+                tr("Rustsign will appear in the applications menu, and as a choice for opening PDFs."),
                 tr("Add"),
             )
             .await?;
@@ -512,7 +512,7 @@ async fn offer_bit4id(ui: &Rc<Ui>) -> Result<()> {
         tr("Do you have a Bit4id card or token?"),
         &format!(
             "{}\n\n{}",
-            tr("Most Italian signature cards need Bit4id's own driver to make legal signatures. OpenTrueSign can download it from Bit4id (2 MB) and keep it in your personal folder."),
+            tr("Most Italian signature cards need Bit4id's own driver to make legal signatures. Rustsign can download it from Bit4id (2 MB) and keep it in your personal folder."),
             tr("The driver belongs to Bit4id and is not free software."),
         ),
         tr("Download"),
@@ -698,8 +698,7 @@ impl Ui {
             [name] => name.clone(),
             _ => tr_with("{} documents", names.len()),
         };
-        self.window
-            .set_title(Some(&format!("{title} - OpenTrueSign")));
+        self.window.set_title(Some(&format!("{title} - Rustsign")));
         self.title.set_subtitle(&title);
         let any_pdf = documents.iter().any(|d| d.pdf.is_some());
         self.format.set_selected(if any_pdf { 0 } else { 1 });

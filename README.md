@@ -1,14 +1,14 @@
 <div align="center">
 
-<img src="packaging/appimage/network.qnets.OpenTrueSign.svg" width="112" alt="">
+<img src="packaging/appimage/network.qnets.Rustsign.svg" width="112" alt="">
 
-# OpenTrueSign
+# Rustsign
 
 **Sign documents with a smart card, USB token or `.p12` file.**
 
 [Download](#download) · [Cards and drivers](#cards-and-drivers) · [Development](#development)
 
-<img src="docs/screenshot.png" width="820" alt="OpenTrueSign showing a rental agreement, with the signature stamp placed on the page and the signer's name read from the card">
+<img src="docs/screenshot.png" width="820" alt="Rustsign showing a rental agreement, with the signature stamp placed on the page and the signer's name read from the card">
 
 </div>
 
@@ -30,11 +30,11 @@
 
 ## Download
 
-Get the AppImage from the [releases page](https://git.qnets.network/Qnets-FOSS/qnets-opentruesign/releases), then:
+Get the AppImage from the [releases page](https://git.qnets.network/Qnets-FOSS/Rustsign/releases), then:
 
 ```sh
-chmod +x OpenTrueSign-*-x86_64.AppImage
-./OpenTrueSign-*-x86_64.AppImage
+chmod +x Rustsign-*-x86_64.AppImage
+./Rustsign-*-x86_64.AppImage
 ```
 
 It runs on x86_64 systems from 2025 on (glibc 2.41: Debian 13, Ubuntu 25.04, Fedora 42).
@@ -49,7 +49,7 @@ nix develop -c cargo run --release
 ## Cards and drivers
 
 The app knows OpenSC and the common makers' drivers in the usual system folders (see [`src/token.rs`](src/token.rs)).
-For a driver somewhere else, set `OPENTRUESIGN_DRIVERS=/path/to/driver.so`.
+For a driver somewhere else, set `RUSTSIGN_DRIVERS=/path/to/driver.so`.
 
 ### Bit4id
 

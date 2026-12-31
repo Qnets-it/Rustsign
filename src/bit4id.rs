@@ -20,7 +20,7 @@ const DRIVER_SIZE: u64 = 2_222_080;
 const DRIVER_SHA256: &str = "a81d9859145113cd243849c308abe7421b58571338de22d88f4afccadc1b7432";
 
 fn folder() -> PathBuf {
-    glib::user_data_dir().join("opentruesign/bit4id")
+    glib::user_data_dir().join("rustsign/bit4id")
 }
 
 /// The folder with the downloaded driver, if there is one.

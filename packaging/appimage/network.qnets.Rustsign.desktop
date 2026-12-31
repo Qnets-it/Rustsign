@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=OpenTrueSign
+Name=Rustsign
 Comment=Sign documents with a smart card, USB token or certificate file
 Comment[it]=Firma documenti con una smart card, un token USB o un file di certificato
 Comment[de]=Dokumente mit Smartcard, USB-Token oder Zertifikatsdatei signieren
-Exec=opentruesign %F
-Icon=network.qnets.OpenTrueSign
+Exec=rustsign %F
+Icon=network.qnets.Rustsign
 Categories=Office;
 MimeType=application/pdf;
