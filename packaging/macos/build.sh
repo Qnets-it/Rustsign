@@ -19,7 +19,9 @@ brew install --quiet gtk4 libadwaita poppler openssl@3 librsvg adwaita-icon-them
 brew=$(brew --prefix)
 PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig
 OPENSSL_DIR=$(brew --prefix openssl@3)
-export PKG_CONFIG_PATH OPENSSL_DIR
+# Searched before Homebrew's common folder, which has a newer OpenSSL than the one the provider uses.
+RUSTFLAGS="-L native=$OPENSSL_DIR/lib"
+export PKG_CONFIG_PATH OPENSSL_DIR RUSTFLAGS
 
 curl -fsSL -o "$work/provider.tar.xz" \
     https://github.com/openssl-projects/pkcs11-provider/releases/download/v1.3.0/pkcs11-provider-1.3.0.tar.xz
@@ -65,9 +67,15 @@ chmod -R u+w "$app"
 dylibbundler -of -b -x "$app/MacOS/rustsign" -x "$app/Frameworks/ossl-modules/pkcs11.dylib" \
     -x "$app/Frameworks/$loader" -d "$app/Frameworks" -p @executable_path/../Frameworks/ \
     -s "$brew/lib" </dev/null >"$work/dylibbundler.log" || { tail -30 "$work/dylibbundler.log"; exit 1; }
+# The loader's own name still has Homebrew's path.
+install_name_tool -id "@executable_path/../Frameworks/$loader" "$app/Frameworks/$loader"
 if find "$app" -type f \( -name '*.dylib' -o -name '*.so' -o -name rustsign \) -exec otool -L {} + |
     grep -E '^\s+(/opt/homebrew|/usr/local|@rpath)'; then
     echo "These would be missing on other computers"
+    exit 1
+fi
+if [ "$(find "$app/Frameworks" -name 'libcrypto.*.dylib' | wc -l)" -ne 1 ]; then
+    echo "The app and the card support must use the same OpenSSL"
     exit 1
 fi
 
