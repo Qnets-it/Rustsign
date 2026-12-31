@@ -3,4 +3,7 @@ here=$(dirname "$(readlink -f "$0")")
 export OPENSSL_MODULES="$here/usr/lib/ossl-modules"
 export GDK_PIXBUF_MODULE_FILE="$here/usr/lib/loaders.cache"
 export XDG_DATA_DIRS="$here/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# shortcut: X11 first, as GTK before 4.20 crashes on Wayland compositors with version 6 of linux-dmabuf,
+# such as KWin. Remove once the AppImage is built with a newer GTK than Debian 13's.
+export GDK_BACKEND="${GDK_BACKEND:-x11,*}"
 exec "$here/usr/bin/opentruesign" "$@"

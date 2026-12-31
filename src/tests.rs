@@ -1,7 +1,9 @@
 use crate::{
+    bit4id,
     pades::{self, Placement},
+    reader, shortcut,
     signer::{Signer, common_name},
-    token,
+    token, translate,
 };
 use gtk4::glib::DateTime;
 use lopdf::{Document, Object, Stream, dictionary};
@@ -9,7 +11,7 @@ use openssl::{
     asn1::Asn1Time, bn::BigNum, cms::CMSOptions, cms::CmsContentInfo, hash::MessageDigest,
     nid::Nid, pkcs12::Pkcs12, pkey::PKey, rsa::Rsa, x509::extension::KeyUsage, x509::*,
 };
-use std::{fs, path::Path, process::Command};
+use std::{ffi::CString, fs, path::Path, process::Command};
 
 const NAME: &str = "Nicolò (Test) Rossi";
 
@@ -83,8 +85,9 @@ fn sign_pdf(pdf: &[u8], signer: &Signer, y: f64) -> Vec<u8> {
         page: 1,
         x: 20.0,
         y,
+        ..Default::default()
     };
-    pades::sign(pdf, signer, at, &DateTime::now_local().unwrap()).unwrap()
+    pades::sign(pdf, signer, at, None, &DateTime::now_local().unwrap()).unwrap()
 }
 
 fn verify(cms: &[u8], detached: Option<&[u8]>) -> Option<Vec<u8>> {
@@ -149,6 +152,52 @@ fn pades_keeps_original_bytes_and_earlier_signatures() {
 }
 
 #[test]
+fn signs_once_per_stamp() {
+    let stamps = [100.0, 200.0, 300.0].map(|y| Placement {
+        y,
+        ..Default::default()
+    });
+    let when = DateTime::now_local().unwrap();
+    let signed = pades::sign_all(&pdf(0), &signer(2048, 1, 10), &stamps, None, &when).unwrap();
+    assert_eq!(verify_pdf(&signed), [true; 3]);
+}
+
+#[test]
+fn stamp_stays_on_the_page() {
+    let fit = |x, y, size| {
+        let at = Placement {
+            page: 1,
+            x,
+            y,
+            size,
+        }
+        .fit(500.0, 400.0);
+        (at.x, at.y, at.size)
+    };
+    assert_eq!(fit(10.0, 20.0, 1.0), (10.0, 20.0, 1.0));
+    assert_eq!(fit(900.0, 900.0, 2.0), (100.0, 300.0, 2.0));
+    assert_eq!(fit(-5.0, -5.0, 9.0), (0.0, 0.0, 2.5));
+}
+
+#[test]
+fn stamp_size_reaches_the_pdf() {
+    for (rotate, expected) in [(0, [300.0, 75.0]), (90, [75.0, 300.0])] {
+        let at = Placement {
+            size: 1.5,
+            ..Default::default()
+        };
+        let when = DateTime::now_local().unwrap();
+        let signed = pades::sign(&pdf(rotate), &signer(2048, 1, 10), at, None, &when).unwrap();
+        let doc = Document::load_mem(&signed).unwrap();
+        let mut fields = doc.objects.values().filter_map(|o| o.as_dict().ok());
+        let field = fields.find(|d| d.has(b"Rect")).unwrap();
+        let rect = field.get(b"Rect").unwrap().as_array().unwrap();
+        let r: Vec<f32> = rect.iter().map(|v| v.as_float().unwrap()).collect();
+        assert_eq!([r[2] - r[0], r[3] - r[1]], expected);
+    }
+}
+
+#[test]
 fn rejects_unusable_certificates() {
     let error = |s: Signer| s.sign_enveloped(b"x").unwrap_err().to_string();
     assert!(error(signer(2048, 10, 5)).contains("expired"));
@@ -191,6 +240,20 @@ fn write_samples() {
     .unwrap();
     let compressed = sign_pdf(&sign_pdf(&compressed_pdf(), &s, 100.0), &s, 200.0);
     fs::write(dir.join("compressed.pdf"), compressed).unwrap();
+    // Half see-through red, wider than tall.
+    let image = pades::Image {
+        width: 4,
+        height: 2,
+        rgb: [255, 0, 0].repeat(8),
+        alpha: vec![128; 8],
+    };
+    let at = Placement {
+        size: 2.0,
+        ..Default::default()
+    };
+    let when = DateTime::now_local().unwrap();
+    let with_image = pades::sign_all(&pdf(90), &s, &[at], Some(&image), &when).unwrap();
+    fs::write(dir.join("image.pdf"), with_image).unwrap();
     fs::write(dir.join("plain.pdf"), pdf(0)).unwrap();
     fs::write(dir.join("doc.p7m"), s.sign_enveloped(b"hello\n").unwrap()).unwrap();
     fs::write(dir.join("cert.pem"), s.cert.to_pem().unwrap()).unwrap();
@@ -240,12 +303,12 @@ fn signs_with_token() {
         );
         Ok((
             token.sign_enveloped(b"hi")?,
-            sign_pdf(&pdf(0), token, 100.0),
+            sign_pdf(&sign_pdf(&pdf(0), token, 100.0), token, 200.0),
         ))
     })
     .unwrap();
     assert_eq!(verify(&p7m, None).unwrap(), b"hi");
-    assert_eq!(verify_pdf(&pdf), [true]);
+    assert_eq!(verify_pdf(&pdf), [true, true]);
 }
 
 #[test]
@@ -260,6 +323,118 @@ fn finds_drivers_makers_first() {
     }
     assert_eq!(token::find_drivers(&[&dir, &dir]), [maker, opensc]);
     fs::remove_dir_all(dir).unwrap();
+}
+
+/// GLib reads the entry the way desktops do.
+/// With a stand-in for the system's library: two readers, the second with the given state.
+#[test]
+fn notices_a_silent_card() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-reader-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let source = dir.join("pcsc.c");
+    fs::write(
+        &source,
+        r#"#include <string.h>
+        struct state { const char *reader; void *data; unsigned long current, event, size; unsigned char atr[33]; };
+        long SCardEstablishContext(unsigned long s, void *a, void *b, long *c) { *c = 7; return s != 2; }
+        long SCardListReaders(long c, char *g, char *names, unsigned long *size) {
+            memcpy(names, "One\0Two 00\0", 12); *size = 12; return c != 7; }
+        long SCardGetStatusChange(long c, unsigned long t, struct state *s, unsigned long n) {
+            s->event = strcmp(s->reader, "Two 00") ? 0x12 : STATE; return c != 7 || n != 1; }
+        long SCardReleaseContext(long c) { return 0; }"#,
+    )
+    .unwrap();
+    for (state, silent) in [("0x222", true), ("0x22", false)] {
+        let library = dir.join(format!("{state}.so"));
+        let built = Command::new("cc")
+            .args(["-shared", "-fPIC", &format!("-DSTATE={state}"), "-o"])
+            .args([&library, &source])
+            .status();
+        assert!(built.unwrap().success());
+        let library = CString::new(library.to_str().unwrap()).unwrap();
+        assert_eq!(reader::has_silent_card_in(&library), silent);
+    }
+    assert!(!reader::has_silent_card_in(c"no-such-library.so"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn shortcut_starts_the_appimage() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-shortcut-{}", std::process::id()));
+    let app = Path::new(r#"/home/a b/100% "$HOME" `x` \y/Open.AppImage"#);
+    shortcut::install_in(&dir, app).unwrap();
+    let entry = gtk4::glib::KeyFile::new();
+    let path = dir.join("applications/network.qnets.OpenTrueSign.desktop");
+    entry
+        .load_from_file(path, gtk4::glib::KeyFileFlags::NONE)
+        .unwrap();
+    let exec = entry.string("Desktop Entry", "Exec").unwrap();
+    let args = gtk4::glib::shell_parse_argv(exec.as_str()).unwrap();
+    assert_eq!(
+        args[0].to_str().unwrap().replace("%%", "%"),
+        app.to_str().unwrap()
+    );
+    assert_eq!(args[1], "%f");
+    assert!(
+        dir.join("icons/hicolor/scalable/apps/network.qnets.OpenTrueSign.svg")
+            .exists()
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// Fails when Bit4id publishes a new version: update the constants in bit4id.rs then.
+#[test]
+#[ignore = "run by check.sh, downloads from Bit4id"]
+fn downloads_the_bit4id_driver() {
+    let dir = std::env::temp_dir().join(format!("opentruesign-bit4id-{}", std::process::id()));
+    // Twice, as a second download replaces the first.
+    for _ in 0..2 {
+        bit4id::install(&dir.join("bit4id")).unwrap();
+    }
+    let driver = dir.join("bit4id/usr/lib/bit4id/libbit4xpki.so");
+    assert_eq!(fs::metadata(&driver).unwrap().len(), 2_207_317);
+    // It loads, and finds no card here or a real one.
+    token::identities(&[driver]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn every_text_is_translated() {
+    let sources = [
+        include_str!("bit4id.rs"),
+        include_str!("pades.rs"),
+        include_str!("shortcut.rs"),
+        include_str!("signer.rs"),
+        include_str!("token.rs"),
+        include_str!("ui.rs"),
+    ]
+    .concat()
+    .replace("push_str(", "");
+    let calls = sources
+        .split("tr(")
+        .chain(sources.split("tr_with("))
+        .skip(1);
+    let used: Vec<&str> = calls
+        .filter_map(|after| after.trim_start().strip_prefix('"')?.split('"').next())
+        .collect();
+    assert!(used.len() > 80);
+    for text in used {
+        let row = translate::TEXTS.iter().find(|row| row[0] == text);
+        let row = row.unwrap_or_else(|| panic!("no translation of {text:?}"));
+        for translated in row {
+            let holes = translated.matches("{}").count();
+            assert_eq!(holes, text.matches("{}").count(), "{translated}");
+        }
+    }
+}
+
+#[test]
+fn speaks_the_first_known_language() {
+    assert_eq!(translate::column(["it_IT.UTF-8", "it", "C"]), Some(1));
+    assert_eq!(translate::column(["fr_FR", "de_AT", "en"]), Some(2));
+    assert_eq!(translate::column(["en_US", "it"]), None);
+    assert_eq!(translate::column(["C"]), None);
+    assert_eq!(translate::lookup("Close", 1), "Chiudi");
 }
 
 #[test]

@@ -1,4 +1,5 @@
 //! Produces the CMS signature that both CAdES (.p7m) and PAdES (PDF) are built on.
+use crate::translate::{tr, tr_with};
 use openssl::{
     asn1::Asn1Time,
     cms::{CMSOptions, CmsContentInfo},
@@ -25,12 +26,12 @@ pub struct Signer {
 impl Signer {
     pub fn from_pkcs12(der: &[u8], password: &str) -> Result<Self> {
         let p12 = Pkcs12::from_der(der)
-            .map_err(|_| "This is not a .p12/.pfx certificate file")?
+            .map_err(|_| tr("This is not a .p12/.pfx certificate file"))?
             .parse2(password)
-            .map_err(|_| "Wrong password, or an unsupported kind of certificate file")?;
+            .map_err(|_| tr("Wrong password, or an unsupported kind of certificate file"))?;
         Ok(Self {
-            cert: p12.cert.ok_or("The file contains no certificate")?,
-            key: p12.pkey.ok_or("The file contains no private key")?,
+            cert: p12.cert.ok_or(tr("The file contains no certificate"))?,
+            key: p12.pkey.ok_or(tr("The file contains no private key"))?,
             chain: p12.ca.into_iter().flatten().collect(),
         })
     }
@@ -74,14 +75,14 @@ impl Signer {
 pub fn check_certificate(cert: &X509Ref) -> Result<()> {
     let now = Asn1Time::days_from_now(0)?;
     if cert.not_after() < now {
-        return Err(format!("The certificate expired on {}", cert.not_after()).into());
+        return Err(tr_with("The certificate expired on {}", cert.not_after()).into());
     }
     if cert.not_before() > now {
-        return Err(format!("The certificate is not valid until {}", cert.not_before()).into());
+        return Err(tr_with("The certificate is not valid until {}", cert.not_before()).into());
     }
     let key = cert.public_key()?;
     if key.rsa().is_ok() && key.bits() < 2048 {
-        return Err("The certificate's RSA key is shorter than 2048 bits".into());
+        return Err(tr("The certificate's RSA key is shorter than 2048 bits").into());
     }
     Ok(())
 }

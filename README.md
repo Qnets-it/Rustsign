@@ -15,8 +15,11 @@
 ## Features
 
 - 🪪 **Finds your card by itself**: insert it and your name appears
-- 🖋️ **Visible signatures**: click the page to place the "Signed digitally by" stamp
+- 🖋️ **Visible signatures**: drag the "Signed digitally by" stamp into place, and its corner to resize it
+- 📑 **Several signatures at once**, on any pages, with the PIN typed once
+- 🖼️ **Your own image** in the stamp, such as a logo or a handwritten signature
 - 📎 **Signs any file**, not only PDFs
+- 🌍 **In your language**: English, Italian or German, like your system
 - 🔑 **No card?** Use a `.p12` certificate file
 
 | Format | Works on | You get |
@@ -51,7 +54,10 @@ For a driver somewhere else, set `OPENTRUESIGN_DRIVERS=/path/to/driver.so`.
 
 > [!IMPORTANT]
 > Legally valid signatures (*firma digitale*) with Bit4id cards and tokens need Bit4id's own driver.
-> It is closed source and we cannot distribute it, so install it yourself.
+> It is closed source and we cannot distribute it. On x86_64, the app offers to download it from Bit4id for you
+> the first time it starts.
+
+To install it for the whole system instead:
 
 | System | How to install |
 | --- | --- |
@@ -85,6 +91,10 @@ This also checks the signatures with poppler, qpdf and openssl, and signs with a
 | a tag like `v1.2.3` | an AppImage as a release |
 
 Both are built by [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml).
+
+### Translate
+
+The texts are in [`src/translate.rs`](src/translate.rs), one column per language.
 
 ## License
 

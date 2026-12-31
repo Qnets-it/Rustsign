@@ -1,5 +1,8 @@
 //! PAdES B-B: appends a visible signature to a PDF without touching its existing bytes.
-use crate::signer::{Result, Signer, common_name};
+use crate::{
+    signer::{Result, Signer, common_name},
+    translate::tr,
+};
 use gtk4::glib::DateTime;
 use lopdf::{
     Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, StringFormat,
@@ -13,36 +16,110 @@ const SIGNATURE_BYTES: usize = 16384;
 const RANGE_PLACEHOLDER: i64 = 9_999_999_999;
 
 /// Top-left corner of the stamp, in points from the top-left of the page as displayed.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Placement {
     pub page: u32, // from 1
     pub x: f64,
     pub y: f64,
+    pub size: f64, // 1 is STAMP_WIDTH x STAMP_HEIGHT
+}
+
+impl Default for Placement {
+    fn default() -> Self {
+        Self {
+            page: 1,
+            x: 0.0,
+            y: 0.0,
+            size: 1.0,
+        }
+    }
+}
+
+impl Placement {
+    /// Moved, and shrunk if it must be, to lie inside a page of this size.
+    pub fn fit(self, page_width: f64, page_height: f64) -> Self {
+        let size = self
+            .size
+            .min(page_width / STAMP_WIDTH)
+            .min(page_height / STAMP_HEIGHT);
+        Self {
+            page: self.page,
+            x: self.x.min(page_width - STAMP_WIDTH * size).max(0.0),
+            y: self.y.min(page_height - STAMP_HEIGHT * size).max(0.0),
+            size,
+        }
+    }
+}
+
+/// An image for the stamp, one byte per channel and no padding between rows.
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgb: Vec<u8>,
+    pub alpha: Vec<u8>,
+}
+
+/// The size in the stamp of an image with these proportions. It goes at the left, 6 points in.
+pub fn image_size(width: f64, height: f64) -> (f64, f64) {
+    let scale = (60.0 / width).min((STAMP_HEIGHT - 12.0) / height);
+    (width * scale, height * scale)
+}
+
+/// Where the text starts, next to an image of this width in the stamp.
+pub fn text_left(image_width: Option<f64>) -> f64 {
+    image_width.map_or(6.0, |width| width + 12.0)
+}
+
+/// 0.7 em is wider than the average Helvetica capital, so long names still fit.
+pub fn font_size(line: &str, left: f64) -> f64 {
+    let widest = 0.7 * line.chars().count().max(1) as f64;
+    ((STAMP_WIDTH - left - 6.0) / widest).min(10.0)
 }
 
 pub fn stamp_lines(name: &str, when: &DateTime) -> Result<[String; 3]> {
     Ok([
-        "Signed digitally by".into(),
+        tr("Signed digitally by").into(),
         name.into(),
         when.format("%Y-%m-%d %H:%M:%S %:z")?.into(),
     ])
 }
 
-pub fn sign(pdf: &[u8], signer: &Signer, at: Placement, when: &DateTime) -> Result<Vec<u8>> {
+/// One signature per stamp, each covering those before it.
+pub fn sign_all(
+    pdf: &[u8],
+    signer: &Signer,
+    stamps: &[Placement],
+    image: Option<&Image>,
+    when: &DateTime,
+) -> Result<Vec<u8>> {
+    let mut signed = pdf.to_vec();
+    for at in stamps {
+        signed = sign(&signed, signer, *at, image, when)?;
+    }
+    Ok(signed)
+}
+
+pub fn sign(
+    pdf: &[u8],
+    signer: &Signer,
+    at: Placement,
+    image: Option<&Image>,
+    when: &DateTime,
+) -> Result<Vec<u8>> {
     let prev = Document::load_mem(pdf)?;
     if prev.is_encrypted() || prev.was_encrypted() {
-        return Err("Password-protected PDFs cannot be signed".into());
+        return Err(tr("Password-protected PDFs cannot be signed").into());
     }
     if prev.xref_start == 0 {
-        return Err("This PDF is damaged. Repair it before signing".into());
+        return Err(tr("This PDF is damaged. Repair it before signing").into());
     }
     if forbids_changes(&prev) {
-        return Err("This PDF is certified and does not allow further signatures".into());
+        return Err(tr("This PDF is certified and does not allow further signatures").into());
     }
     let page_id = *prev
         .get_pages()
         .get(&at.page)
-        .ok_or("The PDF has no such page")?;
+        .ok_or(tr("The PDF has no such page"))?;
     let (rect, rotation) = stamp_rect(&prev, page_id, at)?;
     let root_id = prev.trailer.get(b"Root")?.as_reference()?;
     let mut page = prev.get_dictionary(page_id)?.clone();
@@ -64,9 +141,16 @@ pub fn sign(pdf: &[u8], signer: &Signer, at: Placement, when: &DateTime) -> Resu
         "ByteRange" => vec![0.into(), RANGE_PLACEHOLDER.into(), RANGE_PLACEHOLDER.into(), RANGE_PLACEHOLDER.into()],
         "Contents" => Object::String(vec![0; SIGNATURE_BYTES], StringFormat::Hexadecimal),
     });
+    let image = image
+        .map(|image| -> Result<_> {
+            let (w, h) = image_size(image.width.into(), image.height.into());
+            Ok((add_image(doc, image)?, w, h))
+        })
+        .transpose()?;
     let appearance = appearance(
         &stamp_lines(&common_name(signer.cert.subject_name()), when)?,
         rotation,
+        image,
     )?;
     let appearance = doc.add_object(appearance);
     let field = doc.add_object(dictionary! {
@@ -115,7 +199,7 @@ fn embed_signature(out: &mut [u8], update_start: usize, signer: &Signer) -> Resu
 
     let cms = signer.sign_detached(&[&out[..start], &out[end..]].concat())?;
     if cms.len() > SIGNATURE_BYTES {
-        return Err("The certificate chain is too large for the PDF signature".into());
+        return Err(tr("The certificate chain is too large for the PDF signature").into());
     }
     let hex: String = cms.iter().map(|b| format!("{b:02x}")).collect();
     out[start + 1..start + 1 + hex.len()].copy_from_slice(hex.as_bytes());
@@ -127,7 +211,7 @@ fn find(haystack: &[u8], from: usize, needle: &[u8]) -> Result<usize> {
         .windows(needle.len())
         .position(|w| w == needle)
         .map(|i| from + i)
-        .ok_or_else(|| "Could not reserve space for the signature".into())
+        .ok_or_else(|| tr("Could not reserve space for the signature").into())
 }
 
 fn dict<'a>(doc: &'a Document, parent: &'a Dictionary, key: &[u8]) -> Option<&'a Dictionary> {
@@ -190,7 +274,7 @@ fn page_box(doc: &Document, page: ObjectId, key: &[u8]) -> Option<[f64; 4]> {
 
 /// Converts the on-screen position to PDF coordinates, honouring crop box and page rotation.
 fn stamp_rect(doc: &Document, page: ObjectId, at: Placement) -> Result<([f32; 4], i64)> {
-    let media = page_box(doc, page, b"MediaBox").ok_or("The page has no size")?;
+    let media = page_box(doc, page, b"MediaBox").ok_or(tr("The page has no size"))?;
     let crop = page_box(doc, page, b"CropBox").unwrap_or(media);
     let (left, bottom) = (crop[0].max(media[0]), crop[1].max(media[1]));
     let (w, h) = (crop[2].min(media[2]) - left, crop[3].min(media[3]) - bottom);
@@ -199,15 +283,17 @@ fn stamp_rect(doc: &Document, page: ObjectId, at: Placement) -> Result<([f32; 4]
         .unwrap_or(0)
         .rem_euclid(360);
     let (shown_w, shown_h) = if rotation % 180 == 0 { (w, h) } else { (h, w) };
-    let x = at.x.min(shown_w - STAMP_WIDTH).max(0.0);
-    let y = at.y.min(shown_h - STAMP_HEIGHT).max(0.0);
+    let Placement { x, y, size, .. } = at.fit(shown_w, shown_h);
     let to_page = |x: f64, y: f64| match rotation {
         90 => (y, x),
         180 => (w - x, y),
         270 => (w - y, h - x),
         _ => (x, h - y),
     };
-    let (a, b) = (to_page(x, y), to_page(x + STAMP_WIDTH, y + STAMP_HEIGHT));
+    let (a, b) = (
+        to_page(x, y),
+        to_page(x + STAMP_WIDTH * size, y + STAMP_HEIGHT * size),
+    );
     let rect = [
         left + a.0.min(b.0),
         bottom + a.1.min(b.1),
@@ -217,9 +303,35 @@ fn stamp_rect(doc: &Document, page: ObjectId, at: Placement) -> Result<([f32; 4]
     Ok((rect.map(|v| v as f32), rotation))
 }
 
+fn add_image(doc: &mut Document, image: &Image) -> Result<ObjectId> {
+    let mut stream = |space: &str, data: &[u8], mask: Option<ObjectId>| -> Result<ObjectId> {
+        let mut dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Image",
+            "Width" => i64::from(image.width),
+            "Height" => i64::from(image.height),
+            "ColorSpace" => space,
+            "BitsPerComponent" => 8,
+        };
+        if let Some(mask) = mask {
+            dict.set("SMask", mask);
+        }
+        let mut stream = Stream::new(dict, data.to_vec());
+        stream.compress()?;
+        Ok(doc.add_object(stream))
+    };
+    let mask = stream("DeviceGray", &image.alpha, None)?;
+    stream("DeviceRGB", &image.rgb, Some(mask))
+}
+
+/// `image` is an image object and its size in the stamp.
 // shortcut: Helvetica is not embedded and covers Western European letters only, embed a font
 // for PDF/A output or for names in other scripts.
-fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
+fn appearance(
+    lines: &[String; 3],
+    rotation: i64,
+    image: Option<(ObjectId, f64, f64)>,
+) -> Result<Stream> {
     let (w, h) = (STAMP_WIDTH as f32, STAMP_HEIGHT as f32);
     let mut ops = vec![
         Operation::new(
@@ -228,6 +340,24 @@ fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
         ),
         Operation::new("S", vec![]),
     ];
+    let left = text_left(image.map(|(_, w, _)| w));
+    let mut resources = dictionary! { "Font" => dictionary! { "F" => dictionary! {
+        "Type" => "Font",
+        "Subtype" => "Type1",
+        "BaseFont" => "Helvetica",
+        "Encoding" => "WinAnsiEncoding",
+    } } };
+    if let Some((id, w, h)) = image {
+        let bottom = (STAMP_HEIGHT - h) / 2.0;
+        let place = [w, 0.0, 0.0, h, 6.0, bottom].map(|v| Object::from(v as f32));
+        ops.extend([
+            Operation::new("q", vec![]),
+            Operation::new("cm", place.to_vec()),
+            Operation::new("Do", vec!["I".into()]),
+            Operation::new("Q", vec![]),
+        ]);
+        resources.set("XObject", dictionary! { "I" => id });
+    }
     for (line, y) in lines.iter().zip([35.0f32, 21.0, 8.0]) {
         let text: Vec<u8> = line
             .chars()
@@ -236,12 +366,11 @@ fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
                 _ => b'?',
             })
             .collect();
-        // 0.7 em is wider than the average Helvetica capital, so long names still fit.
-        let size = (10.0f32).min((w - 12.0) / (0.7 * text.len().max(1) as f32));
+        let size = font_size(line, left) as f32;
         ops.extend([
             Operation::new("BT", vec![]),
             Operation::new("Tf", vec!["F".into(), size.into()]),
-            Operation::new("Td", vec![6.0f32.into(), y.into()]),
+            Operation::new("Td", vec![(left as f32).into(), y.into()]),
             Operation::new("Tj", vec![Object::String(text, StringFormat::Literal)]),
             Operation::new("ET", vec![]),
         ]);
@@ -258,12 +387,7 @@ fn appearance(lines: &[String; 3], rotation: i64) -> Result<Stream> {
             "Subtype" => "Form",
             "BBox" => vec![0.into(), 0.into(), w.into(), h.into()],
             "Matrix" => matrix.map(Object::from).to_vec(),
-            "Resources" => dictionary! { "Font" => dictionary! { "F" => dictionary! {
-                "Type" => "Font",
-                "Subtype" => "Type1",
-                "BaseFont" => "Helvetica",
-                "Encoding" => "WinAnsiEncoding",
-            } } },
+            "Resources" => resources,
         },
         Content { operations: ops }.encode()?,
     ))
