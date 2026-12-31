@@ -317,8 +317,8 @@ fn finds_drivers_makers_first() {
     let dir = std::env::temp_dir().join(format!("rustsign-{}", std::process::id()));
     fs::create_dir_all(dir.join("pkcs11")).unwrap();
     let dir = dir.canonicalize().unwrap();
-    let opensc = dir.join("pkcs11/opensc-pkcs11.so");
-    let maker = dir.join("libbit4xpki.so");
+    let opensc = dir.join("pkcs11").join(token::DRIVERS.last().unwrap());
+    let maker = dir.join(token::DRIVERS[0]);
     for file in [&opensc, &maker, &dir.join("unrelated.so")] {
         fs::write(file, "").unwrap();
     }
@@ -329,6 +329,7 @@ fn finds_drivers_makers_first() {
 /// GLib reads the entry the way desktops do.
 /// With a stand-in for the system's library: two readers, the second with the given state.
 #[test]
+#[cfg(unix)]
 fn notices_a_silent_card() {
     let dir = std::env::temp_dir().join(format!("rustsign-reader-{}", std::process::id()));
     fs::create_dir_all(&dir).unwrap();
@@ -336,13 +337,19 @@ fn notices_a_silent_card() {
     fs::write(
         &source,
         r#"#include <string.h>
-        struct state { const char *reader; void *data; unsigned long current, event, size; unsigned char atr[33]; };
-        long SCardEstablishContext(unsigned long s, void *a, void *b, long *c) { *c = 7; return s != 2; }
-        long SCardListReaders(long c, char *g, char *names, unsigned long *size) {
+        #ifdef __APPLE__
+        typedef int LONG; typedef unsigned DWORD;
+        #pragma pack(1)
+        #else
+        typedef long LONG; typedef unsigned long DWORD;
+        #endif
+        struct state { const char *reader; void *data; DWORD current, event, size; unsigned char atr[33]; };
+        LONG SCardEstablishContext(DWORD s, void *a, void *b, LONG *c) { *c = 7; return s != 2; }
+        LONG SCardListReaders(LONG c, char *g, char *names, DWORD *size) {
             memcpy(names, "One\0Two 00\0", 12); *size = 12; return c != 7; }
-        long SCardGetStatusChange(long c, unsigned long t, struct state *s, unsigned long n) {
+        LONG SCardGetStatusChange(LONG c, DWORD t, struct state *s, DWORD n) {
             s->event = strcmp(s->reader, "Two 00") ? 0x12 : STATE; return c != 7 || n != 1; }
-        long SCardReleaseContext(long c) { return 0; }"#,
+        LONG SCardReleaseContext(LONG c) { return 0; }"#,
     )
     .unwrap();
     for (state, silent) in [("0x222", true), ("0x22", false)] {

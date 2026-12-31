@@ -13,14 +13,4 @@ softhsm2-util --init-token --free --label test --pin 1234 --so-pin 1234 >/dev/nu
 
 cargo test -- --include-ignored
 
-cd target/samples
-for f in r0 r90 r180 r270 twice image compressed; do
-    qpdf --check $f.pdf >/dev/null
-    report=$(pdfsig -nocert $f.pdf)
-    signatures=$(grep -c '^Signature #' <<<"$report")
-    [ "$(grep -c 'Signature is Valid' <<<"$report")" = "$signatures" ]
-    [ "$(grep -c 'ETSI.CAdES.detached' <<<"$report")" = "$signatures" ]
-    echo "$f.pdf: $signatures valid"
-done
-grep -q 'Total document signed' <<<"$report"
-openssl cms -verify -cades -binary -inform DER -in doc.p7m -CAfile cert.pem -purpose any -out /dev/null
+./check-samples.sh target/samples

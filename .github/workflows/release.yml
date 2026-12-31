@@ -1,20 +1,66 @@
 name: Release
-# A tag like v1.2.3 publishes a release, here and on Forgejo. Nightlies are only on Forgejo, see .forgejo/workflows/release.yml.
+# Every push is built and tested on all systems. A tag like v1.2.3 also publishes a release, here and on Forgejo,
+# which has no Windows or macOS downloads. Nightlies are only on Forgejo, see .forgejo/workflows/release.yml.
 on:
   push:
+    branches: ["**"]
     tags: ["v*.*.*"]
 
+env:
+  NAME: Rustsign-${{ github.ref_type == 'tag' && github.ref_name || 'test' }}
+
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   appimage:
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ github.token }}
-      FILE: Rustsign-${{ github.ref_name }}-x86_64.AppImage
     steps:
       - uses: actions/checkout@v6
       # The build script needs Debian 13.
-      - run: docker run --rm -v "$PWD:/src" -w /src rust:1-trixie packaging/appimage/build.sh "$FILE"
-      - run: gh release create "$GITHUB_REF_NAME" "$FILE" --verify-tag --title "$GITHUB_REF_NAME" --notes ""
+      - run: docker run --rm -v "$PWD:/src" -w /src rust:1-trixie packaging/appimage/build.sh "$NAME-x86_64.AppImage"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: Rustsign-*
+
+  windows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      # Debian 13 again, with Wine to run the tests.
+      - run: >
+          docker run --rm -v "$PWD:/src" -w /src -v "$RUNNER_TEMP/work:/work" -e WORK=/work rust:1-trixie
+          sh -c 'packaging/windows/build.sh "$0" && packaging/windows/check.sh' "$NAME-windows-x86_64.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: Rustsign-*
+
+  macos:
+    runs-on: macos-15
+    env:
+      WORK: ${{ github.workspace }}/target/macos
+    steps:
+      - uses: actions/checkout@v6
+      - run: packaging/macos/build.sh "$NAME-macos-arm64.dmg"
+      - run: packaging/macos/check.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos
+          path: Rustsign-*
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [appimage, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" Rustsign-* --verify-tag --title "$GITHUB_REF_NAME" --notes ""

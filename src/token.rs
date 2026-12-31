@@ -14,7 +14,6 @@ use openssl::{
 use openssl_sys as ffi;
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
-    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr,
     sync::{Mutex, PoisonError},
@@ -36,6 +35,10 @@ const KU_KEY_CERT_SIGN: u32 = 0x04;
 
 unsafe extern "C" {
     fn OSSL_LIB_CTX_set0_default(ctx: *mut ffi::OSSL_LIB_CTX) -> *mut ffi::OSSL_LIB_CTX;
+    fn OSSL_PROVIDER_set_default_search_path(
+        ctx: *mut ffi::OSSL_LIB_CTX,
+        path: *const c_char,
+    ) -> c_int;
     fn OSSL_PROVIDER_load_ex(
         ctx: *mut ffi::OSSL_LIB_CTX,
         name: *const c_char,
@@ -60,7 +63,8 @@ unsafe extern "C" {
 }
 
 /// PKCS#11 drivers by file name. OpenSC is last: a maker's own driver knows its card better.
-const DRIVERS: [&str; 11] = [
+#[cfg(target_os = "linux")]
+pub const DRIVERS: &[&str] = &[
     "libbit4xpki.so", // Bit4id: most Italian signature cards
     "libbit4ipki.so",
     "libbit4opki.so",
@@ -73,7 +77,8 @@ const DRIVERS: [&str; 11] = [
     "libykcs11.so",        // YubiKey
     "opensc-pkcs11.so",
 ];
-const DRIVER_DIRS: [&str; 7] = [
+#[cfg(target_os = "linux")]
+const DRIVER_DIRS: &[&str] = &[
     "/usr/local/lib",
     "/usr/lib",
     "/usr/lib64",
@@ -82,6 +87,58 @@ const DRIVER_DIRS: [&str; 7] = [
     "/usr/lib/bit4id",
     "/run/current-system/sw/lib",
 ];
+
+#[cfg(windows)]
+pub const DRIVERS: &[&str] = &[
+    "bit4xpki.dll",
+    "bit4ipki.dll",
+    "bit4opki.dll",
+    "CIEPKI.dll",
+    "eTPKCS11.dll",
+    "IDPrimePKCS1164.dll",
+    "asepkcs.dll",
+    "aetpkss1.dll",
+    "libykcs11.dll",
+    "opensc-pkcs11.dll",
+];
+#[cfg(windows)]
+const DRIVER_DIRS: &[&str] = &[
+    r"C:\Windows\System32",
+    r"C:\Program Files\SafeNet\Authentication\SAC\x64",
+    r"C:\Program Files\Gemalto\IDGo 800 PKCS#11",
+    r"C:\Program Files\Yubico\Yubico PIV Tool\bin",
+    r"C:\Program Files\OpenSC Project\OpenSC",
+];
+
+#[cfg(target_os = "macos")]
+pub const DRIVERS: &[&str] = &[
+    "libbit4xpki.dylib",
+    "libbit4ipki.dylib",
+    "libbit4opki.dylib",
+    "libcie-pkcs11.dylib",
+    "libeTPkcs11.dylib",
+    "libIDPrimePKCS11.dylib",
+    "libASEP11.dylib",
+    "libaetpkss.dylib",
+    "libykcs11.dylib",
+    "opensc-pkcs11.so",
+];
+#[cfg(target_os = "macos")]
+const DRIVER_DIRS: &[&str] = &[
+    "/usr/local/lib",
+    "/opt/homebrew/lib",
+    "/Library/bit4id",
+    "/Applications/PKIManager-bit4id.app/Contents/Resources/etc",
+    "/Library/OpenSC/lib",
+];
+
+/// Where the Windows and macOS packages keep pkcs11-provider, from the app's own folder.
+/// Elsewhere OpenSSL finds it, or `OPENSSL_MODULES` tells.
+const BUNDLED_PROVIDER: &str = if cfg!(target_os = "macos") {
+    "../Frameworks/ossl-modules"
+} else {
+    "ossl-modules"
+};
 
 /// A certificate on a card, and the driver that can use its key.
 #[derive(Clone)]
@@ -108,7 +165,7 @@ pub fn drivers() -> Vec<PathBuf> {
 pub fn has_bit4id_driver() -> bool {
     drivers().iter().any(|path| {
         path.file_name()
-            .is_some_and(|name| name.to_string_lossy().starts_with("libbit4"))
+            .is_some_and(|name| name.to_string_lossy().contains("bit4"))
     })
 }
 
@@ -265,8 +322,14 @@ fn with_driver<T>(
     static BUSY: Mutex<()> = Mutex::new(());
     let _busy = BUSY.lock().unwrap_or_else(PoisonError::into_inner);
 
-    let path = CString::new(driver.as_os_str().as_bytes())?;
+    let path = CString::new(driver.as_os_str().as_encoded_bytes())?;
     let pin = pin.map(CString::new).transpose()?;
+    let bundled = std::env::current_exe()?.with_file_name(BUNDLED_PROVIDER);
+    let bundled = CString::new(if bundled.is_dir() {
+        bundled.as_os_str().as_encoded_bytes()
+    } else {
+        b""
+    })?;
     let text = |key: &'static CStr, value: &CStr| OsslParam {
         key: key.as_ptr(),
         data_type: OSSL_PARAM_UTF8_STRING,
@@ -299,6 +362,9 @@ fn with_driver<T>(
             own,
             previous: OSSL_LIB_CTX_set0_default(own),
         };
+        if !bundled.is_empty() {
+            OSSL_PROVIDER_set_default_search_path(own, bundled.as_ptr());
+        }
         if ffi::OSSL_PROVIDER_load(own, c"default".as_ptr()).is_null()
             || OSSL_PROVIDER_load_ex(own, c"pkcs11".as_ptr(), params.as_mut_ptr()).is_null()
         {
