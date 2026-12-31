@@ -30,7 +30,7 @@
 
 ## Download
 
-Get the AppImage from the [releases page](https://git.qnets.network/Qnets/qnets-opentruesign/releases), then:
+Get the AppImage from the [releases page](https://git.qnets.network/Qnets-FOSS/qnets-opentruesign/releases), then:
 
 ```sh
 chmod +x OpenTrueSign-*-x86_64.AppImage
