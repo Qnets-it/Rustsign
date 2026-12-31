@@ -88,10 +88,18 @@ This also checks the signatures with poppler, qpdf and openssl, and signs with a
 
 | Push | Publishes |
 | --- | --- |
-| any branch | an AppImage that replaces the `nightly` prerelease |
-| a tag like `v1.2.3` | an AppImage as a release |
+| any branch | an AppImage that replaces the `nightly` prerelease, on Forgejo only |
+| a tag like `v1.2.3` | an AppImage as a release, on Forgejo and on GitHub |
 
-Both are built by [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml).
+They are built by [`.forgejo/workflows/release.yml`](.forgejo/workflows/release.yml)
+and [`.github/workflows/release.yml`](.github/workflows/release.yml). Each runs when the tag reaches its own server.
+
+To release, set `version` in `Cargo.toml`, run `cargo check` to update `Cargo.lock`, commit, then:
+
+```sh
+git tag v1.2.3
+git push origin main v1.2.3
+```
 
 ### Translate
 

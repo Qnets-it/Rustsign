@@ -1,0 +1,20 @@
+name: Release
+# A tag like v1.2.3 publishes a release, here and on Forgejo. Nightlies are only on Forgejo, see .forgejo/workflows/release.yml.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  appimage:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FILE: Rustsign-${{ github.ref_name }}-x86_64.AppImage
+    steps:
+      - uses: actions/checkout@v6
+      # The build script needs Debian 13.
+      - run: docker run --rm -v "$PWD:/src" -w /src rust:1-trixie packaging/appimage/build.sh "$FILE"
+      - run: gh release create "$GITHUB_REF_NAME" "$FILE" --verify-tag --title "$GITHUB_REF_NAME" --notes ""
